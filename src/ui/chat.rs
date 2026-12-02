@@ -130,8 +130,8 @@ impl RustGram {
                 } else {
                     validate_message(draft).is_ok()
                 };
-                send = ui.add_enabled(valid, egui::Button::new(label)).clicked()
-                    || shortcut && valid;
+                send =
+                    ui.add_enabled(valid, egui::Button::new(label)).clicked() || shortcut && valid;
                 ui.label("Ctrl/Cmd + Enter");
             });
         });

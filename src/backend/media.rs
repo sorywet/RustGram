@@ -59,8 +59,7 @@ pub(super) async fn download(
         _ => bail!("Этот тип медиа пока не поддерживается."),
     };
     let mut random = [0_u8; 12];
-    getrandom::fill(&mut random)
-        .map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
     let suffix = general_purpose::URL_SAFE_NO_PAD.encode(random);
     let name = format!("RustGram-{id}-{suffix}-{}", safe_name(name));
     let path = directory.join(name);
@@ -75,7 +74,12 @@ pub(super) async fn download(
                 .filter(|size| *size <= FILE_LIMIT)
                 .context("Размер вложения превышает 64 МиБ.")?;
             output.file.write_all(&chunk)?;
-            events.emit(Event::TransferProgress { bytes: received, total }).await?;
+            events
+                .emit(Event::TransferProgress {
+                    bytes: received,
+                    total,
+                })
+                .await?;
         }
         if received == 0 || total.is_some_and(|size| size != received) {
             bail!("Загрузка неполная или медиа недоступно.");
@@ -122,7 +126,9 @@ impl NewDownload {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(path).context("Не удалось создать файл загрузки.")?;
+        let file = options
+            .open(path)
+            .context("Не удалось создать файл загрузки.")?;
         Ok(Self {
             path: path.to_owned(),
             file,
