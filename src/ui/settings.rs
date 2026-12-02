@@ -187,7 +187,7 @@ impl RustGram {
                 self.submit(Command::Reconnect);
             }
         } else if open {
-            self.proxy_dialog = Some(config);
+            self.proxy_dialog = Some(editor);
         }
     }
 }

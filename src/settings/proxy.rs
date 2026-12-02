@@ -168,7 +168,7 @@ impl ProxyConfig {
             host: server.context("В ссылке нет сервера.")?.to_string(),
             port: port.context("В ссылке нет порта.")?.to_string(),
             username: user.map(|value| value.to_string()).unwrap_or_default(),
-            password: pass.unwrap_or_default(),
+            password: pass.unwrap_or_else(|| Zeroizing::new(String::new())),
             kind: ProxyKind::Socks5,
         };
         config.endpoint()?;
