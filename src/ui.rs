@@ -34,6 +34,7 @@ pub struct RustGram {
     code: Zeroizing<String>,
     password: Zeroizing<String>,
     dialogs: Vec<Dialog>,
+    dialog_search: String,
     selected: Option<PeerRef>,
     messages: Vec<ChatMessage>,
     drafts: HashMap<PeerId, String>,
@@ -93,6 +94,7 @@ impl RustGram {
             code: Zeroizing::new(String::new()),
             password: Zeroizing::new(String::new()),
             dialogs: Vec::new(),
+            dialog_search: String::new(),
             selected: None,
             messages: Vec::new(),
             drafts: HashMap::new(),
@@ -190,6 +192,7 @@ impl RustGram {
                 self.pending = 0;
                 self.qr = None;
                 self.dialogs.clear();
+                self.dialog_search.clear();
                 self.messages.clear();
                 self.selected = None;
                 for draft in self.drafts.values_mut() {

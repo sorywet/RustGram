@@ -4,8 +4,11 @@ use super::*;
 impl RustGram {
     pub(super) fn dialogs(&mut self, ui: &mut egui::Ui) {
         ui.heading("Диалоги");
-        ui.label("Личные чаты и группы из первых 100 диалогов");
-        ui.label("Каналы пока недоступны");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.dialog_search)
+                .hint_text("Поиск по чатам")
+                .desired_width(f32::INFINITY),
+        );
         if ui
             .add_enabled(self.pending == 0, egui::Button::new("Обновить"))
             .clicked()
@@ -14,21 +17,28 @@ impl RustGram {
             self.dirty = true;
             self.read = None;
         }
+        let query = self.dialog_search.trim().to_lowercase();
+        let visible: Vec<_> = self
+            .dialogs
+            .iter()
+            .filter(|dialog| dialog.title.to_lowercase().contains(query.as_str()))
+            .collect();
         let mut selected = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().id_salt("dialogs").show_rows(
             ui,
-            44.0,
-            self.dialogs.len(),
+            62.0,
+            visible.len(),
             |ui, range| {
                 for index in range {
-                    let dialog = &self.dialogs[index];
+                    let dialog = visible[index];
                     let active = self.selected.is_some_and(|peer| peer.id == dialog.peer.id);
                     let response = ui.add_enabled(
                         self.pending == 0,
                         egui::Button::new(&dialog.title)
                             .selected(active)
                             .truncate()
-                            .min_size(egui::vec2(ui.available_width(), 44.0)),
+                            .min_size(egui::vec2(ui.available_width(), 62.0)),
                     );
                     if response.on_hover_text(&dialog.title).clicked() {
                         selected = Some(dialog.peer);
@@ -36,7 +46,12 @@ impl RustGram {
                 }
             },
         );
-        if let Some(peer) = selected {
+        if visible.is_empty() && !query.is_empty() {
+            ui.label("Среди загруженных чатов ничего не найдено");
+        }
+        if let Some(peer) = selected
+            && self.selected.is_none_or(|current| current.id != peer.id)
+        {
             self.selected = Some(peer);
             self.messages.clear();
             self.read = None;
@@ -45,7 +60,7 @@ impl RustGram {
             self.older_available = true;
             self.submit(Command::History { peer, before: None });
         }
-        if self.dialogs.is_empty() && self.pending == 0 {
+        if self.dialogs.is_empty() && query.is_empty() && self.pending == 0 {
             ui.label("Доступных диалогов нет. Попробуйте обновить список.");
         }
     }
@@ -197,11 +212,8 @@ fn message_bubble(ui: &mut egui::Ui, message: &ChatMessage) -> bool {
                     ui.set_max_width(width);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     if !message.outgoing {
-                        ui.label(
-                            RichText::new(&message.sender)
-                                .strong()
-                                .color(text_color),
-                        );
+                        let sender = RichText::new(&message.sender).strong();
+                        ui.label(sender.color(text_color));
                     }
                     let response = ui.add(
                         egui::Label::new(RichText::new(&message.text).color(text_color))
