@@ -580,13 +580,19 @@ impl RustGram {
             && ui.ctx().input(|input| input.focused)
             && self.read != Some((peer.id, max_id))
             && self.read_in_flight.is_none()
-            && self.read_retry_after.is_none_or(|retry| Instant::now() >= retry)
+            && self
+                .read_retry_after
+                .is_none_or(|retry| Instant::now() >= retry)
             && self.submit(Command::Read { peer, max_id })
         {
             self.read_in_flight = Some((peer.id, max_id));
         }
-        if let Some(retry) = self.read_retry_after.filter(|retry| *retry > Instant::now()) {
-            ui.ctx().request_repaint_after(retry.saturating_duration_since(Instant::now()));
+        if let Some(retry) = self
+            .read_retry_after
+            .filter(|retry| *retry > Instant::now())
+        {
+            ui.ctx()
+                .request_repaint_after(retry.saturating_duration_since(Instant::now()));
         }
     }
 }
@@ -851,7 +857,7 @@ fn message_bubble(
                     if message.can_preview {
                         if let Some(texture) = preview {
                             ui.add(
-                                egui::Image::new((texture.id(), texture.size_vec2()))
+                                egui::Image::new((texture.id(), texture.resolution_vec2()))
                                     .max_width(width)
                                     .max_height(280.0),
                             );

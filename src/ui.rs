@@ -396,13 +396,19 @@ impl RustGram {
                     self.delete_confirmation = None;
                 }
             }
-            Event::MessageUpdated { peer, message, edited } => {
+            Event::MessageUpdated {
+                peer,
+                message,
+                edited,
+            } => {
                 self.dialogs_dirty = true;
                 self.global_results = None;
                 if self.selected.is_some_and(|selected| selected.id == peer) {
                     self.search_results = None;
                     self.previews.remove(&(peer, message.id));
-                    if let Some(existing) = self.messages.iter_mut().find(|item| item.id == message.id) {
+                    if let Some(existing) =
+                        self.messages.iter_mut().find(|item| item.id == message.id)
+                    {
                         *existing = message;
                     } else if !edited && !self.historical {
                         // Reload latest history instead of assuming this event fills every gap.
@@ -413,16 +419,27 @@ impl RustGram {
             Event::RemoteDeleted { channel_id, ids } => {
                 use grammers_session::types::PeerKind;
                 let matches_peer = |peer: PeerId| match channel_id {
-                    Some(channel) => peer.kind() == PeerKind::Channel && peer.bare_id() == Some(channel),
+                    Some(channel) => {
+                        peer.kind() == PeerKind::Channel && peer.bare_id() == Some(channel)
+                    }
                     None => peer.kind() != PeerKind::Channel,
                 };
-                self.previews.retain(|(peer, id), _| !matches_peer(*peer) || !ids.contains(id));
-                self.reply_targets.retain(|peer, id| !matches_peer(*peer) || !ids.contains(id));
-                self.edits.retain(|peer, draft| !matches_peer(*peer) || !ids.contains(&draft.id));
-                if self.delete_confirmation.is_some_and(|(peer, id)| matches_peer(peer) && ids.contains(&id)) {
+                self.previews
+                    .retain(|(peer, id), _| !matches_peer(*peer) || !ids.contains(id));
+                self.reply_targets
+                    .retain(|peer, id| !matches_peer(*peer) || !ids.contains(id));
+                self.edits
+                    .retain(|peer, draft| !matches_peer(*peer) || !ids.contains(&draft.id));
+                if self
+                    .delete_confirmation
+                    .is_some_and(|(peer, id)| matches_peer(peer) && ids.contains(&id))
+                {
                     self.delete_confirmation = None;
                 }
-                if self.selected.is_some_and(|selected| matches_peer(selected.id)) {
+                if self
+                    .selected
+                    .is_some_and(|selected| matches_peer(selected.id))
+                {
                     self.messages.retain(|message| !ids.contains(&message.id));
                     self.search_results = None;
                     self.dirty |= !self.historical;
@@ -430,7 +447,11 @@ impl RustGram {
                 self.global_results = None;
                 self.dialogs_dirty = true;
             }
-            Event::ReadResult { peer, max_id, confirmed } => {
+            Event::ReadResult {
+                peer,
+                max_id,
+                confirmed,
+            } => {
                 if self.read_in_flight == Some((peer, max_id)) {
                     self.read_in_flight = None;
                     if confirmed {
@@ -438,8 +459,9 @@ impl RustGram {
                         self.read_retry_after = None;
                     } else {
                         self.read_retry_after = Some(Instant::now() + Duration::from_secs(5));
-                        self.reload_history = self.selected.is_some_and(|selected| selected.id == peer)
-                            && !self.historical;
+                        self.reload_history =
+                            self.selected.is_some_and(|selected| selected.id == peer)
+                                && !self.historical;
                     }
                 }
             }
