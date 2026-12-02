@@ -11,7 +11,8 @@ GPL RustGram не меняет лицензии используемых биб�
 | Tokio | Асинхронный runtime | MIT |
 | directories | Пути данных на разных ОС | MIT OR Apache-2.0 |
 | anyhow | Обработка ошибок | MIT OR Apache-2.0 |
-| base64 | Кодирование QR-токена | MIT OR Apache-2.0 |
+| base64 | Кодирование QR-токена и HTTP Basic | MIT OR Apache-2.0 |
+| getrandom | Случайные локальные токены и имена загрузок | MIT OR Apache-2.0 |
 | qrcode | Матрица QR-кода | MIT OR Apache-2.0 |
 | zeroize | Очистка чувствительных буферов | Apache-2.0 OR MIT |
 
