@@ -269,8 +269,8 @@ async fn dialogs(
             let grammers_client::tl::enums::Dialog::Dialog(raw) = &dialog.raw else {
                 continue;
             };
-            let notify: grammers_client::tl::types::PeerNotifySettings =
-                raw.notify_settings.clone().into();
+            let grammers_client::tl::enums::PeerNotifySettings::Settings(notify) =
+                &raw.notify_settings;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -490,7 +490,12 @@ async fn execute(
         }
         Command::ManageDialog { action, .. } => {
             chats::manage(client, peer, action).await?;
-            events.emit(Event::DialogManaged { peer: peer.id, action }).await?;
+            events
+                .emit(Event::DialogManaged {
+                    peer: peer.id,
+                    action,
+                })
+                .await?;
             events.emit(Event::DialogsChanged).await?;
         }
         Command::Search { query, .. } => {

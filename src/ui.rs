@@ -228,7 +228,10 @@ impl RustGram {
             }
             Event::Error(error) => self.error = Some(error),
             Event::Folders(folders) => {
-                if self.folder_id.is_some_and(|id| !folders.iter().any(|folder| folder.id == id)) {
+                if self
+                    .folder_id
+                    .is_some_and(|id| !folders.iter().any(|folder| folder.id == id))
+                {
                     self.folder_id = None;
                 }
                 self.folders = folders;

@@ -44,7 +44,10 @@ impl RustGram {
             self.read = None;
         }
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.archive_view && self.folder_id.is_none(), "Все чаты").clicked() {
+            if ui
+                .selectable_label(!self.archive_view && self.folder_id.is_none(), "Все чаты")
+                .clicked()
+            {
                 self.archive_view = false;
                 self.folder_id = None;
             }
@@ -56,7 +59,10 @@ impl RustGram {
         if !self.folders.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for folder in &self.folders {
-                    if ui.selectable_label(self.folder_id == Some(folder.id), &folder.title).clicked() {
+                    if ui
+                        .selectable_label(self.folder_id == Some(folder.id), &folder.title)
+                        .clicked()
+                    {
                         self.folder_id = Some(folder.id);
                         self.archive_view = false;
                     }
@@ -64,7 +70,9 @@ impl RustGram {
             });
         }
         let query = self.dialog_search.trim().to_lowercase();
-        let folder = self.folder_id.and_then(|id| self.folders.iter().find(|folder| folder.id == id));
+        let folder = self
+            .folder_id
+            .and_then(|id| self.folders.iter().find(|folder| folder.id == id));
         let mut visible: Vec<_> = self
             .dialogs
             .iter()
@@ -78,7 +86,8 @@ impl RustGram {
             })
             .collect();
         if let Some(folder) = folder {
-            visible.sort_by_key(|dialog| folder.members.iter().position(|id| *id == dialog.peer.id));
+            visible
+                .sort_by_key(|dialog| folder.members.iter().position(|id| *id == dialog.peer.id));
         }
         let mut selected = None;
         let mut manage = None;
@@ -96,7 +105,9 @@ impl RustGram {
                         .inner;
                     response.context_menu(|ui| {
                         if self.pending == 0 {
-                            manage = dialog_menu(ui, dialog).map(|action| (dialog.peer, action)).or(manage);
+                            manage = dialog_menu(ui, dialog)
+                                .map(|action| (dialog.peer, action))
+                                .or(manage);
                         }
                     });
                     if response.on_hover_text(&dialog.title).clicked() {
@@ -110,7 +121,10 @@ impl RustGram {
             self.error = None;
             self.submit(Command::ManageDialog { peer, action });
         }
-        if ui.add_enabled(self.pending == 0, egui::Button::new("Загрузить ещё чаты")).clicked() {
+        if ui
+            .add_enabled(self.pending == 0, egui::Button::new("Загрузить ещё чаты"))
+            .clicked()
+        {
             self.error = None;
             self.submit(Command::MoreDialogs);
         }
@@ -307,7 +321,8 @@ impl RustGram {
                         )
                         .clicked()
                     {
-                        selected = Some((hit.peer, hit.title.clone(), hit.message.id, hit.can_write));
+                        selected =
+                            Some((hit.peer, hit.title.clone(), hit.message.id, hit.can_write));
                     }
                 }
             });
@@ -554,10 +569,42 @@ impl RustGram {
 
 fn dialog_menu(ui: &mut egui::Ui, dialog: &Dialog) -> Option<DialogAction> {
     let choices = [
-        (if dialog.archived { "Вернуть из архива" } else { "В архив" }, DialogAction::Archive(!dialog.archived)),
-        (if dialog.pinned { "Открепить" } else { "Закрепить" }, DialogAction::Pin(!dialog.pinned)),
-        (if dialog.muted { "Включить уведомления" } else { "Отключить уведомления" }, DialogAction::Mute(!dialog.muted)),
-        (if dialog.unread > 0 || dialog.unread_mark { "Прочитать" } else { "Отметить непрочитанным" }, if dialog.unread > 0 || dialog.unread_mark { DialogAction::Read } else { DialogAction::Unread }),
+        (
+            if dialog.archived {
+                "Вернуть из архива"
+            } else {
+                "В архив"
+            },
+            DialogAction::Archive(!dialog.archived),
+        ),
+        (
+            if dialog.pinned {
+                "Открепить"
+            } else {
+                "Закрепить"
+            },
+            DialogAction::Pin(!dialog.pinned),
+        ),
+        (
+            if dialog.muted {
+                "Включить уведомления"
+            } else {
+                "Отключить уведомления"
+            },
+            DialogAction::Mute(!dialog.muted),
+        ),
+        (
+            if dialog.unread > 0 || dialog.unread_mark {
+                "Прочитать"
+            } else {
+                "Отметить непрочитанным"
+            },
+            if dialog.unread > 0 || dialog.unread_mark {
+                DialogAction::Read
+            } else {
+                DialogAction::Unread
+            },
+        ),
     ];
     for (label, action) in choices {
         if ui.button(label).clicked() {
@@ -630,7 +677,11 @@ fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Respons
     text_painter.text(
         egui::pos2(text_left, rect.top() + 10.0),
         egui::Align2::LEFT_TOP,
-        if dialog.muted { format!("{} · без звука", dialog.title) } else { dialog.title.clone() },
+        if dialog.muted {
+            format!("{} · без звука", dialog.title)
+        } else {
+            dialog.title.clone()
+        },
         egui::FontId::proportional(14.0),
         foreground,
     );

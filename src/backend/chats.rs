@@ -48,19 +48,21 @@ pub(super) async fn manage(client: &Client, peer: PeerRef, action: DialogAction)
             }
         }
         DialogAction::Mute(mute) => {
-            let accepted = request(client.invoke(&tl::functions::account::UpdateNotifySettings {
-                peer: tl::types::InputNotifyPeer { peer: peer.into() }.into(),
-                settings: tl::types::InputPeerNotifySettings {
-                    show_previews: None,
-                    silent: None,
-                    mute_until: Some(if mute { i32::MAX } else { 0 }),
-                    sound: None,
-                    stories_muted: None,
-                    stories_hide_sender: None,
-                    stories_sound: None,
-                }
-                .into(),
-            }))
+            let accepted = request(
+                client.invoke(&tl::functions::account::UpdateNotifySettings {
+                    peer: tl::types::InputNotifyPeer { peer: peer.into() }.into(),
+                    settings: tl::types::InputPeerNotifySettings {
+                        show_previews: None,
+                        silent: None,
+                        mute_until: Some(if mute { i32::MAX } else { 0 }),
+                        sound: None,
+                        stories_muted: None,
+                        stories_hide_sender: None,
+                        stories_sound: None,
+                    }
+                    .into(),
+                }),
+            )
             .await?;
             if !accepted {
                 bail!("Telegram не подтвердил изменение уведомлений.");
@@ -90,9 +92,9 @@ fn includes(peers: &[tl::enums::InputPeer], dialog: &Dialog) -> bool {
     let input: tl::enums::InputPeer = dialog.peer.into();
     peers.iter().any(|peer| match (peer, &input) {
         (PeerSelf, _) => dialog.self_chat,
-        (PeerUser(a), PeerUser(b)) => a.user_id == b.user_id,
-        (PeerChat(a), PeerChat(b)) => a.chat_id == b.chat_id,
-        (PeerChannel(a), PeerChannel(b)) => a.channel_id == b.channel_id,
+        (User(a), User(b)) => a.user_id == b.user_id,
+        (Chat(a), Chat(b)) => a.chat_id == b.chat_id,
+        (Channel(a), Channel(b)) => a.channel_id == b.channel_id,
         _ => false,
     })
 }
@@ -120,27 +122,37 @@ fn matches_filter(filter: &tl::types::DialogFilter, dialog: &Dialog) -> bool {
 }
 
 pub(super) async fn folders(client: &Client, dialogs: &[Dialog]) -> Result<Vec<ChatFolder>> {
-    let response: tl::types::messages::DialogFilters =
-        request(client.invoke(&tl::functions::messages::GetDialogFilters {})).await?.into();
+    let tl::enums::messages::DialogFilters::Filters(response) =
+        request(client.invoke(&tl::functions::messages::GetDialogFilters {})).await?;
     let mut folders = Vec::new();
     for filter in response.filters {
         let (id, title, mut members, pinned) = match filter {
             tl::enums::DialogFilter::Filter(filter) => {
-                let members: Vec<_> = dialogs.iter()
+                let members: Vec<_> = dialogs
+                    .iter()
                     .filter(|dialog| matches_filter(&filter, dialog))
                     .collect();
                 (filter.id, filter.title, members, filter.pinned_peers)
             }
             tl::enums::DialogFilter::Chatlist(filter) => {
-                let members: Vec<_> = dialogs.iter()
-                    .filter(|dialog| includes(&filter.include_peers, dialog) || includes(&filter.pinned_peers, dialog))
+                let members: Vec<_> = dialogs
+                    .iter()
+                    .filter(|dialog| {
+                        includes(&filter.include_peers, dialog)
+                            || includes(&filter.pinned_peers, dialog)
+                    })
                     .collect();
                 (filter.id, filter.title, members, filter.pinned_peers)
             }
             _ => continue,
         };
-        members.sort_by_key(|dialog| pinned.iter().position(|peer| includes(std::slice::from_ref(peer), dialog)).unwrap_or(usize::MAX));
-        let title: tl::types::TextWithEntities = title.into();
+        members.sort_by_key(|dialog| {
+            pinned
+                .iter()
+                .position(|peer| includes(std::slice::from_ref(peer), dialog))
+                .unwrap_or(usize::MAX)
+        });
+        let tl::enums::TextWithEntities::Entities(title) = title;
         folders.push(ChatFolder {
             id,
             title: title.text,

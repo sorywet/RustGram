@@ -78,7 +78,10 @@ pub fn supported_peer(peer: &Peer) -> bool {
 pub fn can_write(peer: &Peer) -> bool {
     match peer {
         Peer::Channel(channel) => {
-            channel.raw.creator || channel.admin_rights().is_some_and(|rights| rights.post_messages)
+            channel.raw.creator
+                || channel
+                    .admin_rights()
+                    .is_some_and(|rights| rights.post_messages)
         }
         Peer::User(user) => !user.deleted(),
         Peer::Group(_) => true,
