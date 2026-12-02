@@ -4,11 +4,18 @@ use super::*;
 impl RustGram {
     pub(super) fn dialogs(&mut self, ui: &mut egui::Ui) {
         ui.heading("Диалоги");
+        let focus_search = ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
+        });
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.dialog_search)
                 .hint_text("Поиск по чатам")
                 .desired_width(f32::INFINITY),
         );
+        if focus_search {
+            response.request_focus();
+        }
+        let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         if response.changed() {
             self.global_results = None;
             self.global_search = false;
@@ -20,6 +27,7 @@ impl RustGram {
                 egui::Button::new("Искать сообщения везде"),
             )
             .clicked()
+            || enter && self.pending == 0 && !query.is_empty() && query.len() <= 1024
         {
             self.global_search = true;
             self.global_results = None;
@@ -127,6 +135,17 @@ impl RustGram {
             visible
                 .sort_by_key(|dialog| folder.members.iter().position(|id| *id == dialog.peer.id));
         }
+        if let Some(target) = &self.pending_chat {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    self.dialogs
+                        .iter()
+                        .find(|dialog| dialog.peer.id == target.peer.id)
+                        .map_or("Загрузка истории…", |dialog| dialog.title.as_str()),
+                );
+            });
+        }
         let mut selected = None;
         let mut manage = None;
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -138,8 +157,15 @@ impl RustGram {
                 for index in range {
                     let dialog = visible[index];
                     let active = self.selected.is_some_and(|peer| peer.id == dialog.peer.id);
+                    let draft = self
+                        .drafts
+                        .get(&dialog.peer.id)
+                        .map(String::as_str)
+                        .filter(|text| !text.trim().is_empty());
                     let response = ui
-                        .add_enabled_ui(self.pending == 0, |ui| dialog_row(ui, dialog, active))
+                        .add_enabled_ui(self.pending == 0, |ui| {
+                            dialog_row(ui, dialog, active, draft)
+                        })
                         .inner;
                     response.context_menu(|ui| {
                         if self.pending == 0 {
@@ -174,7 +200,14 @@ impl RustGram {
         {
             self.request_chat(peer, None);
         }
-        if self.dialogs.is_empty() && query.is_empty() && self.pending == 0 {
+        if !self.dialogs_loaded {
+            if self.pending > 0 {
+                ui.spinner();
+                ui.label("Загрузка чатов…");
+            } else {
+                ui.label("Список чатов не обновлён. Нажмите «Обновить».");
+            }
+        } else if self.dialogs.is_empty() && query.is_empty() && self.pending == 0 {
             ui.label("Доступных диалогов нет. Попробуйте обновить список.");
         }
     }
@@ -343,11 +376,12 @@ impl RustGram {
                 } else {
                     "Отправить"
                 };
-                let valid = if let Some(attachment) = attachment {
-                    !attachment.path.trim().is_empty() && validate_caption(draft).is_ok()
-                } else {
-                    validate_message(draft).is_ok()
-                };
+                let valid = self.history_verified
+                    && if let Some(attachment) = attachment {
+                        !attachment.path.trim().is_empty() && validate_caption(draft).is_ok()
+                    } else {
+                        validate_message(draft).is_ok()
+                    };
                 send =
                     ui.add_enabled(valid, egui::Button::new(label)).clicked() || shortcut && valid;
                 ui.label("Enter · Shift+Enter — новая строка");
@@ -403,6 +437,7 @@ impl RustGram {
                 Err(error) => self.error = Some(error.into()),
             }
         } else if typing
+            && self.history_verified
             && self
                 .last_typing
                 .is_none_or(|instant| instant.elapsed() >= Duration::from_secs(5))
@@ -499,7 +534,12 @@ impl RustGram {
 
     fn global_search_view(&mut self, ui: &mut egui::Ui) {
         let Some((_, hits)) = &self.global_results else {
-            ui.label("Поиск сообщений во всех чатах");
+            if self.pending > 0 {
+                ui.spinner();
+                ui.label("Поиск сообщений…");
+            } else {
+                ui.label("Повторите поиск сообщений во всех чатах.");
+            }
             return;
         };
         ui.label(format!("Результаты: {} (до {PAGE_SIZE})", hits.len()));
@@ -528,7 +568,12 @@ impl RustGram {
 
     fn search_view(&mut self, ui: &mut egui::Ui, peer: PeerRef) {
         let Some((_, messages)) = &self.search_results else {
-            ui.label("Введите запрос или повторите поиск после обновления чата.");
+            if self.pending > 0 {
+                ui.spinner();
+                ui.label("Поиск сообщений…");
+            } else {
+                ui.label("Введите запрос или повторите поиск после обновления чата.");
+            }
             return;
         };
         ui.label(format!("Найдено: {} (до {PAGE_SIZE})", messages.len()));
@@ -612,12 +657,10 @@ impl RustGram {
         }
         if let Some(id) = jump {
             self.error = None;
-            if self.submit(Command::Navigate {
+            self.submit(Command::Navigate {
                 peer,
                 direction: HistoryDirection::Around(id),
-            }) {
-                self.browse = None;
-            }
+            });
         } else if let Some(requested) = requested {
             if let Some(before) = requested {
                 self.error = None;
@@ -776,7 +819,22 @@ impl RustGram {
                 ui.label("Чат доступен для чтения");
             }
         });
-        if self.historical
+        if !self.history_verified {
+            ui.horizontal_wrapped(|ui| {
+                if self.pending > 0 {
+                    ui.spinner();
+                    ui.label("Обновление истории…");
+                } else {
+                    ui.label("История не обновлена.");
+                    if ui.button("Загрузить последние сообщения").clicked() {
+                        self.error = None;
+                        self.submit(Command::History { peer, before: None });
+                    }
+                }
+            });
+        }
+        if self.history_verified
+            && self.historical
             && ui
                 .add_enabled(
                     self.pending == 0,
@@ -807,7 +865,8 @@ impl RustGram {
             .id_salt(("messages", peer.id))
             .stick_to_bottom(!self.historical && self.scroll_target.is_none())
             .show(ui, |ui| {
-                if self.older_available
+                if self.history_verified
+                    && self.older_available
                     && !self.messages.is_empty()
                     && ui
                         .add_enabled(
@@ -822,7 +881,20 @@ impl RustGram {
                     });
                 }
                 ui.spacing_mut().item_spacing.y = 4.0;
+                let mut day = None;
                 for message in &self.messages {
+                    let date = message.date.get(..10).filter(|date| {
+                        date.as_bytes().get(4) == Some(&b'-')
+                            && date.as_bytes().get(7) == Some(&b'-')
+                    });
+                    if date != day {
+                        day = date;
+                        if let Some(date) = date {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(date).small().strong());
+                            });
+                        }
+                    }
                     if !unread_shown
                         && !message.outgoing
                         && unread_after.is_some_and(|id| message.id > id)
@@ -860,6 +932,7 @@ impl RustGram {
                             ui,
                             message,
                             self.pending == 0
+                                && self.history_verified
                                 && !self.selecting
                                 && !self.edits.contains_key(&peer.id),
                             self.previews.get(&(peer.id, message.id)),
@@ -878,7 +951,8 @@ impl RustGram {
                         action = Some((message.id, choice));
                     }
                 }
-                if self.newer_available
+                if self.history_verified
+                    && self.newer_available
                     && let Some(last) = self.messages.last()
                     && ui
                         .add_enabled(self.pending == 0, egui::Button::new("Загрузить следующие"))
@@ -889,7 +963,7 @@ impl RustGram {
                         direction: HistoryDirection::Newer(last.id),
                     });
                 }
-                if self.messages.is_empty() && self.pending == 0 {
+                if self.messages.is_empty() && self.history_verified && self.pending == 0 {
                     ui.label("Сообщений нет");
                 }
             });
@@ -902,6 +976,7 @@ impl RustGram {
             match choice {
                 MessageAction::Reply => {
                     self.reply_targets.insert(peer.id, id);
+                    self.focus_composer = true;
                 }
                 MessageAction::Jump(target) => {
                     if self.messages.iter().any(|message| message.id == target) {
@@ -920,6 +995,7 @@ impl RustGram {
                         original: message.text.clone(),
                         text: message.text.clone(),
                     });
+                    self.focus_composer = true;
                 }
                 MessageAction::Delete => {
                     self.delete_confirmation = Some((peer.id, id));
@@ -974,6 +1050,7 @@ impl RustGram {
         let newest = self.messages.last().map(|message| message.id);
         if let Some(max_id) = read
             && self.pending == 0
+            && self.history_verified
             && !self.historical
             && read == newest
             && ui.ctx().input(|input| input.focused)
@@ -1045,7 +1122,12 @@ fn dialog_menu(ui: &mut egui::Ui, dialog: &Dialog) -> Option<DialogAction> {
 }
 
 // Telegram Desktop: dialogs/dialogs.style (62px row, 46px avatar).
-fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Response {
+fn dialog_row(
+    ui: &mut egui::Ui,
+    dialog: &Dialog,
+    active: bool,
+    draft: Option<&str>,
+) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 62.0), egui::Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -1114,12 +1196,20 @@ fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Respons
         egui::FontId::proportional(14.0),
         foreground,
     );
+    let preview = draft.map(|text| {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("Черновик: {line}")
+    });
     text_painter.text(
         egui::pos2(text_left, rect.top() + 34.0),
         egui::Align2::LEFT_TOP,
-        &dialog.preview,
+        preview.as_deref().unwrap_or(&dialog.preview),
         egui::FontId::proportional(13.0),
-        secondary,
+        if preview.is_some() && !active {
+            visual.error_fg_color
+        } else {
+            secondary
+        },
     );
     painter.text(
         rect.right_top() + egui::vec2(-10.0, 10.0),
@@ -1366,10 +1456,11 @@ fn message_bubble(
                             }
                         });
                     }
+                    let time = message.date.get(11..16).unwrap_or(&message.date);
                     let date = if message.edited {
-                        format!("изменено · {}", message.date)
+                        format!("изменено · {time}")
                     } else {
-                        message.date.clone()
+                        time.to_owned()
                     };
                     ui.label(RichText::new(date).size(11.0).color(date_color));
                     (ui.is_rect_visible(response.rect), action)

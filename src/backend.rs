@@ -305,7 +305,7 @@ async fn account(
                             events.emit(Event::DialogsChanged).await?;
                         }
                     } else if let Err(error) = execute(&client, command, &mut peers, &mut newest, &mut dialog_limit, events).await {
-                        events.error(error).await?;
+                        if !background { events.error(error).await?; }
                     }
                     if !background { events.emit(Event::Done).await?; }
                 }
@@ -383,8 +383,12 @@ async fn account(
     drop(handle);
     drop(transport);
     drop(session);
-    if matches!(result, Ok(AccountEnd::SignedOut)) {
-        storage.remove_session()?;
+    if matches!(result, Ok(AccountEnd::SignedOut))
+        && let Err(error) = storage.remove_session()
+    {
+        // Telegram has already revoked this authorization. Clear the UI account
+        // even when a local filesystem error prevents removing the old file.
+        events.error(error).await?;
     }
     result
 }
@@ -481,7 +485,9 @@ async fn history(client: &Client, peer: PeerRef, before: Option<i32>) -> Result<
         }
         let mut messages = Vec::new();
         while let Some(message) = iterator.next().await? {
-            messages.push(message);
+            if message.peer_id() == peer.id && before.is_none_or(|id| message.id() < id) {
+                messages.push(message);
+            }
         }
         messages.reverse();
         Ok::<_, grammers_client::InvocationError>(messages)

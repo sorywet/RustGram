@@ -120,6 +120,7 @@ impl RustGram {
                 self.intro = false;
                 self.focus_login = true;
             }
+            self.login_status(ui);
         });
     }
 
@@ -304,6 +305,11 @@ impl RustGram {
                 if !code.expired() {
                     code.show(ui);
                 } else if primary(ui, "Обновить QR-код", active) {
+                    self.submit(Command::QrLogin);
+                }
+            } else if active && self.error.is_some() {
+                if primary(ui, "Повторить запрос QR-кода", true) {
+                    self.error = None;
                     self.submit(Command::QrLogin);
                 }
             } else {
