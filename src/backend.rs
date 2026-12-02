@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod chats;
+mod devices;
 mod media;
 mod proxy;
 
@@ -347,6 +348,9 @@ async fn account(
                             | grammers_client::tl::enums::Update::PinnedChannelMessages(_)) => {
                             events.emit(Event::Changed).await?;
                         }
+                        Update::Raw(raw) if matches!(&raw.raw, grammers_client::tl::enums::Update::NewAuthorization(_)) => {
+                            events.emit(Event::DevicesChanged).await?;
+                        }
                         Update::Raw(raw) if chats::affects_dialogs(&raw.raw) => {
                             events.emit(Event::DialogsChanged).await?;
                         }
@@ -543,6 +547,14 @@ async fn execute(
     dialog_limit: &mut usize,
     events: &Emitter,
 ) -> Result<()> {
+    if matches!(command, Command::LoadDevices) {
+        return devices::refresh(client, events).await;
+    }
+    if let Command::ManageDevice { hash, action } = command {
+        devices::manage(client, hash, action).await?;
+        events.emit(Event::DeviceManaged { hash, action }).await?;
+        return devices::refresh(client, events).await;
+    }
     if let Command::SaveFolder(mut edit) = command {
         for included in &mut edit.included {
             *included = *peers

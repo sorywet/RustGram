@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod chat;
+mod devices;
 mod login;
 mod qr;
 mod settings;
@@ -52,6 +53,8 @@ pub struct RustGram {
     backend: Backend,
     stage: Stage,
     account_identity: Option<PeerId>,
+    devices: Option<devices::DevicesWindow>,
+    devices_notice: bool,
     reconnect_attempt: usize,
     reconnect_at: Option<Instant>,
     pending: usize,
@@ -154,6 +157,8 @@ impl RustGram {
             backend: Backend::spawn(context.clone()),
             stage: Stage::Setup,
             account_identity: None,
+            devices: None,
+            devices_notice: false,
             reconnect_attempt: 0,
             reconnect_at: None,
             pending: 0,
@@ -400,6 +405,37 @@ impl RustGram {
                     self.delete_confirmation = None;
                     self.read = None;
                 }
+            }
+            Event::Devices { sessions, ttl_days } => {
+                self.devices_notice = sessions.iter().any(|session| session.unconfirmed);
+                if let Some(window) = &mut self.devices {
+                    window.sessions = Some(sessions);
+                    window.ttl_days = ttl_days;
+                    window.confirmation = None;
+                }
+            }
+            Event::DevicesChanged => {
+                self.devices_notice = true;
+                if let Some(window) = &mut self.devices {
+                    window.sessions = None;
+                    window.confirmation = None;
+                }
+            }
+            Event::DeviceManaged { hash, action } => {
+                if let Some(window) = &mut self.devices {
+                    window.confirmation = None;
+                    if let Some(sessions) = &mut window.sessions {
+                        if action == DeviceAction::Revoke {
+                            sessions.retain(|session| session.hash != hash);
+                        } else if let Some(session) = sessions.iter_mut().find(|session| session.hash == hash) {
+                            session.unconfirmed = false;
+                        }
+                    }
+                }
+                self.notice = Some(match action {
+                    DeviceAction::Revoke => "Сессия завершена.",
+                    DeviceAction::Confirm => "Сессия подтверждена.",
+                }.into());
             }
             Event::IncomingAttention(peer) => {
                 if self.attention_enabled
@@ -727,6 +763,8 @@ impl RustGram {
                 self.preview_context
                     .send_viewport_cmd(egui::ViewportCommand::Title("RustGram".into()));
                 self.account_identity = None;
+                self.devices = None;
+                self.devices_notice = false;
                 self.reconnect_attempt = 0;
                 self.reconnect_at = None;
                 self.forward_draft = None;
@@ -776,6 +814,7 @@ impl RustGram {
                 self.password.zeroize();
             }
             Event::Reconnect => {
+                self.devices = None;
                 self.clear_selection();
                 self.forward_draft = None;
                 self.message_search = None;
@@ -796,6 +835,7 @@ impl RustGram {
                 }
             }
             Event::Disconnected => {
+                self.devices = None;
                 self.clear_selection();
                 self.forward_draft = None;
                 self.read_in_flight = None;
@@ -882,6 +922,10 @@ impl eframe::App for RustGram {
             egui::Panel::top("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.menu_button("☰", |ui| {
+                        if ui.add_enabled(self.pending == 0, egui::Button::new("Устройства")).clicked() {
+                            self.open_devices();
+                            ui.close();
+                        }
                         if ui.button("Прокси").clicked() {
                             self.open_proxy_settings();
                             ui.close();
@@ -889,6 +933,11 @@ impl eframe::App for RustGram {
                         ui.checkbox(&mut self.attention_enabled, "Сигнал в панели задач");
                     });
                     ui.strong("RustGram");
+                    if self.devices_notice
+                        && ui.add_enabled(self.pending == 0, egui::Button::new("Проверьте устройства")).clicked()
+                    {
+                        self.open_devices();
+                    }
                     if ui.button("Прокси").clicked() {
                         self.open_proxy_settings();
                     }
@@ -990,6 +1039,9 @@ impl eframe::App for RustGram {
         }
         if self.proxy_dialog.is_some() {
             self.proxy_settings(ui.ctx());
+        }
+        if self.stage == Stage::Ready && self.devices.is_some() {
+            self.devices_window(ui.ctx());
         }
         if self.stage == Stage::Ready && self.forward_draft.is_some() {
             self.forward_window(ui.ctx());

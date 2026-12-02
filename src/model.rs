@@ -408,6 +408,23 @@ impl BrowseKind {
     }
 }
 
+pub struct DeviceSession {
+    pub hash: i64,
+    pub current: bool,
+    pub unconfirmed: bool,
+    pub name: String,
+    pub app: String,
+    pub system: String,
+    pub location: String,
+    pub last_active: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceAction {
+    Confirm,
+    Revoke,
+}
+
 pub enum Command {
     Connect(Credentials),
     Resume(Credentials, PeerId),
@@ -417,6 +434,8 @@ pub enum Command {
     QrLogin,
     UsePhone,
     RefreshDialogs,
+    LoadDevices,
+    ManageDevice { hash: i64, action: DeviceAction },
     Reconnect,
     History {
         peer: PeerRef,
@@ -513,6 +532,9 @@ pub enum Event {
         expires: i32,
     },
     Dialogs(Vec<Dialog>),
+    Devices { sessions: Vec<DeviceSession>, ttl_days: i32 },
+    DevicesChanged,
+    DeviceManaged { hash: i64, action: DeviceAction },
     Folders(Vec<ChatFolder>),
     FolderSaved {
         id: i32,
