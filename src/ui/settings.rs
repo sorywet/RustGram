@@ -127,7 +127,10 @@ impl RustGram {
                     });
                 }
                 if let Some(probe) = &self.proxy_probe_result {
-                    ui.label(format!("Последний тест введённых параметров: {}", probe.label));
+                    ui.label(format!(
+                        "Последний тест введённых параметров: {}",
+                        probe.label
+                    ));
                     match &probe.result {
                         Ok(ms) => {
                             ui.label(format!("Telegram ответил через прокси за {ms} мс."));
