@@ -40,7 +40,7 @@ impl RustGram {
                 if self.stage == Stage::Setup {
                     self.intro = true;
                 } else if self.stage == Stage::Phone {
-                    self.submit(Command::Logout);
+                    self.submit(Command::CancelLogin);
                 } else {
                     self.submit(Command::UsePhone);
                 }
@@ -59,7 +59,7 @@ impl RustGram {
             && self.pending == 0
         {
             if self.stage != Stage::Setup {
-                self.submit(Command::Logout);
+                self.submit(Command::CancelLogin);
             }
             self.configure = true;
         }
@@ -120,6 +120,7 @@ impl RustGram {
                 self.intro = false;
                 self.focus_login = true;
             }
+            self.login_status(ui);
         });
     }
 
@@ -306,6 +307,11 @@ impl RustGram {
                 } else if primary(ui, "Обновить QR-код", active) {
                     self.submit(Command::QrLogin);
                 }
+            } else if active && self.error.is_some() {
+                if primary(ui, "Повторить запрос QR-кода", true) {
+                    self.error = None;
+                    self.submit(Command::QrLogin);
+                }
             } else {
                 ui.spinner();
             }
@@ -339,14 +345,15 @@ impl RustGram {
         }
     }
 
-    fn start_login(&mut self, command: Command) {
+    pub(super) fn start_login(&mut self, command: Command) {
         self.error = None;
         if self.stage == Stage::Setup {
             match Credentials::parse(&self.api_id, &self.api_hash) {
                 Ok(credentials) => {
-                    if !self.submit(Command::Connect(credentials)) {
-                        return;
+                    if self.submit(Command::Connect(credentials)) {
+                        self.login_after_connect = Some(command);
                     }
+                    return;
                 }
                 Err(_) => {
                     self.configure = true;

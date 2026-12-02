@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>RustGram</title>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#17212b"/>
+  <path d="M25 29h78v57H65L41 103V86H25z" fill="#3995d7"/>
+  <path d="M45 42h24c12 0 19 6 19 16 0 8-4 13-11 15l13 13H75L59 69h-3v17H45zm11 10v9h13c5 0 7-1 7-5s-2-4-7-4z" fill="#fff"/>
+  <circle cx="102" cy="27" r="13" fill="#e38b45" stroke="#17212b" stroke-width="4"/>
+</svg>

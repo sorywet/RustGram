@@ -433,6 +433,7 @@ pub enum Command {
     Password(Zeroizing<String>),
     QrLogin,
     UsePhone,
+    CancelLogin,
     RefreshDialogs,
     LoadDevices,
     ManageDevice {
@@ -583,6 +584,7 @@ pub enum Event {
     },
     Sent {
         peer: PeerId,
+        message: ChatMessage,
     },
     TransferProgress {
         bytes: usize,

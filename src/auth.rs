@@ -101,7 +101,7 @@ pub async fn authenticate(
                     password::check(client, password.as_bytes()).await?;
                     Ok(Stage::Ready)
                 }
-                Command::Logout => Ok(Stage::Setup),
+                Command::CancelLogin => Ok(Stage::Setup),
                 _ => bail!("Завершите вход в аккаунт."),
             }
         }

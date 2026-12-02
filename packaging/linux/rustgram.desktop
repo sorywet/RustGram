@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustGram
+Comment=Native Telegram client written in Rust
+Comment[ru]=Нативный клиент Telegram на Rust
+Exec=rustgram
+Icon=rustgram
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+StartupWMClass=rustgram

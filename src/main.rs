@@ -14,6 +14,7 @@ fn main() -> eframe::Result {
         "RustGram",
         eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
+                .with_app_id("rustgram")
                 .with_inner_size([1040.0, 720.0])
                 .with_min_inner_size([720.0, 480.0]),
             ..Default::default()

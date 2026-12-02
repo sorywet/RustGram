@@ -16,10 +16,38 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libdbus-1-dev libgl1-mesa-dri xvfb xauth xdotool rofi desktop-file-utils
       - name: Install Rust tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo +stable test --all-features --locked
       - run: cargo +stable build --release --locked
+      - name: Package Linux preview
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/rustgram-linux
+          install -m 755 target/release/rustgram dist/rustgram-linux/rustgram
+          cp -r install-linux.sh packaging LICENSE THIRD_PARTY.md licenses README.md dist/rustgram-linux/
+          mkdir -p dist/rustgram-linux/assets/fonts
+          cp assets/fonts/OFL.txt dist/rustgram-linux/assets/fonts/
+          {
+            git rev-parse HEAD
+            rustc +stable --version
+            uname -m
+            ldd --version | head -n 1
+          } > dist/rustgram-linux/BUILD-INFO.txt
+          tar -C dist -czf dist/rustgram-linux-$(uname -m).tar.gz rustgram-linux
+      - name: Test installed Linux preview via Rofi
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/extracted
+          tar -C dist/extracted -xzf dist/rustgram-linux-$(uname -m).tar.gz
+          xvfb-run -a -s '-screen 0 1280x800x24' bash scripts/smoke-linux.sh dist/extracted/rustgram-linux
+      - name: Upload tested Linux preview
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rustgram-linux-x86_64
+          path: dist/rustgram-linux-*.tar.gz
+          if-no-files-found: error

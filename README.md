@@ -51,16 +51,42 @@ Telegram Desktop изучены как референс; полный перен
 Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-cargo run --release --locked
+sudo apt install build-essential pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libdbus-1-dev
+bash install-linux.sh
 ```
 
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel pkgconf libx11 libxi libxkbcommon wayland mesa
-cargo run --release --locked
+sudo pacman -S --needed base-devel pkgconf libx11 libxi libxkbcommon wayland mesa dbus
+bash install-linux.sh
 ```
+
+Установщик запускается от обычного пользователя, собирает release с `Cargo.lock`
+и копирует бинарник в `~/.local/bin/rustgram`, ярлык в
+`$XDG_DATA_HOME/applications/rustgram.desktop` (по умолчанию
+`~/.local/share/applications`), а собственную SVG-иконку в тему hicolor.
+Откройте `rofi -show drun` и найдите **RustGram**, либо запустите
+`~/.local/bin/rustgram`. Повторный запуск установщика обновляет приложение,
+не затрагивая данные аккаунта. Для запуска из исходников без установки
+по-прежнему можно использовать `cargo +stable run --release --locked`.
+
+В [GitHub Actions](https://github.com/sorywet/RustGram/actions) успешная Linux
+проверка нового workflow сохраняет артефакт `rustgram-linux-x86_64`.
+Скачайте ZIP артефакта, извлеките архив tar.gz, затем выполните:
+
+```sh
+tar -xzf rustgram-linux-x86_64.tar.gz
+cd rustgram-linux
+bash install-linux.sh
+rofi -show drun
+```
+
+Архив содержит бинарник для x86_64 Linux (собран на Ubuntu), лицензии и
+идентификатор исходной ревизии в BUILD-INFO.txt. На других системах или при
+несовместимости glibc соберите из исходников. CI проверяет отсутствие
+потерянных динамических библиотек и открытие окна через Rofi в Xvfb;
+это не проверка Wayland и не тест реального входа в аккаунт.
 
 Вход устроен через номер телефона или QR-код. Поддерживаются код и облачный
 пароль 2FA. Используйте существующий аккаунт; код может прийти в официальный
@@ -104,7 +130,14 @@ cargo run --release --locked
 закрепления, отключения уведомлений и изменения статуса прочтения.
 Можно создать обычную папку, указать категории, исключения и отдельные загруженные чаты. Редактирование обычной папки меняет название и правила, сохраняя явные списки и закрепления. Совместные папки доступны только для просмотра; уведомления ОС ещё не реализованы.
 
-Сообщение отправляется кнопкой или Ctrl/Cmd+Enter. Enter добавляет новую строку.
+Сообщение отправляется кнопкой, Enter или Ctrl/Cmd+Enter. Shift+Enter добавляет новую строку.
+Ctrl/Cmd+K переводит фокус в поиск диалогов, Enter в поле поиска запускает поиск сообщений.
+Черновики отображаются в списке чатов и остаются в памяти при переключении и восстановлении
+соединения. После переподключения предыдущая история остаётся видимой до подтверждения
+новой страницы сервером. Пока история не подтверждена, отправка и отметка прочтения
+недоступны; неудачную загрузку можно повторить вручную. Подтверждённое Telegram
+сообщение сразу добавляется в текущую историю, а последующее обновление сверяет
+её с сервером без дублирования сообщения.
 Если отправка не подтверждена, сначала обновите историю: Telegram мог принять
 сообщение до обрыва связи. Автоматического повтора отправки нет.
 Кнопка «Обновить» также позволяет повторить неподтверждённое прочтение;
