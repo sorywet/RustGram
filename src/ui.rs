@@ -22,6 +22,11 @@ struct AttachmentDraft {
     photo: bool,
 }
 
+struct FolderEditor {
+    edit: FolderEdit,
+    query: String,
+}
+
 struct ForwardDraft {
     source: PeerRef,
     id: i32,
@@ -58,6 +63,7 @@ pub struct RustGram {
     dialogs: Vec<Dialog>,
     folders: Vec<ChatFolder>,
     folder_id: Option<i32>,
+    folder_editor: Option<FolderEditor>,
     archive_view: bool,
     dialog_search: String,
     message_search: Option<String>,
@@ -146,6 +152,7 @@ impl RustGram {
             dialogs: Vec::new(),
             folders: Vec::new(),
             folder_id: None,
+            folder_editor: None,
             archive_view: false,
             dialog_search: String::new(),
             message_search: None,
@@ -266,6 +273,12 @@ impl RustGram {
                 self.notice = Some(format!("Файл сохранён: {}", path.display()));
             }
             Event::Error(error) => self.error = Some(error),
+            Event::FolderSaved { id } => {
+                if self.folder_editor.as_ref().is_some_and(|editor| editor.edit.id == id) {
+                    self.folder_editor = None;
+                }
+                self.notice = Some("Папка сохранена.".into());
+            }
             Event::Folders(folders) => {
                 if self
                     .folder_id
@@ -515,6 +528,7 @@ impl RustGram {
                 self.qr = None;
                 self.dialogs.clear();
                 self.folders.clear();
+                self.folder_editor = None;
                 self.folder_id = None;
                 self.archive_view = false;
                 self.dialogs_dirty = false;
@@ -675,6 +689,9 @@ impl eframe::App for RustGram {
         }
         if self.stage == Stage::Ready && self.forward_draft.is_some() {
             self.forward_window(ui.ctx());
+        }
+        if self.stage == Stage::Ready && self.folder_editor.is_some() {
+            self.folder_window(ui.ctx());
         }
     }
 }

@@ -114,10 +114,72 @@ pub struct Dialog {
     pub mentions: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct FolderRules {
+    pub contacts: bool,
+    pub non_contacts: bool,
+    pub groups: bool,
+    pub broadcasts: bool,
+    pub bots: bool,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
+    pub exclude_archived: bool,
+}
+
+impl FolderRules {
+    pub fn has_categories(self) -> bool {
+        self.contacts || self.non_contacts || self.groups || self.broadcasts || self.bots
+    }
+
+    pub fn from_filter(filter: &tl::types::DialogFilter) -> Self {
+        Self {
+            contacts: filter.contacts,
+            non_contacts: filter.non_contacts,
+            groups: filter.groups,
+            broadcasts: filter.broadcasts,
+            bots: filter.bots,
+            exclude_muted: filter.exclude_muted,
+            exclude_read: filter.exclude_read,
+            exclude_archived: filter.exclude_archived,
+        }
+    }
+
+    pub fn apply(self, filter: &mut tl::types::DialogFilter) {
+        filter.contacts = self.contacts;
+        filter.non_contacts = self.non_contacts;
+        filter.groups = self.groups;
+        filter.broadcasts = self.broadcasts;
+        filter.bots = self.bots;
+        filter.exclude_muted = self.exclude_muted;
+        filter.exclude_read = self.exclude_read;
+        filter.exclude_archived = self.exclude_archived;
+    }
+}
+
 pub struct ChatFolder {
     pub id: i32,
     pub title: String,
     pub members: Vec<PeerId>,
+    pub rules: Option<FolderRules>,
+}
+
+#[derive(Clone)]
+pub struct FolderEdit {
+    pub id: i32,
+    pub expected: Option<(String, FolderRules)>,
+    pub title: String,
+    pub rules: FolderRules,
+    pub included: Vec<PeerRef>,
+}
+
+pub fn validate_folder_title(title: &str) -> Result<(), &'static str> {
+    if title.trim().is_empty() || title.encode_utf16().count() > 12
+        || title.chars().any(char::is_control)
+    {
+        Err("Название папки: от 1 до 12 единиц UTF-16 без управляющих символов.")
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -323,6 +385,7 @@ pub enum Command {
         action: DialogAction,
     },
     MoreDialogs,
+    SaveFolder(FolderEdit),
     Read {
         peer: PeerRef,
         max_id: i32,
@@ -394,6 +457,7 @@ pub enum Event {
     },
     Dialogs(Vec<Dialog>),
     Folders(Vec<ChatFolder>),
+    FolderSaved { id: i32 },
     DialogManaged {
         peer: PeerId,
         action: DialogAction,

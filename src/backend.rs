@@ -455,6 +455,14 @@ async fn execute(
     dialog_limit: &mut usize,
     events: &Emitter,
 ) -> Result<()> {
+    if let Command::SaveFolder(mut edit) = command {
+        for included in &mut edit.included {
+            *included = *peers.get(&included.id).context("Один из чатов папки недоступен.")?;
+        }
+        chats::save_folder(client, &edit).await?;
+        events.emit(Event::FolderSaved { id: edit.id }).await?;
+        return events.emit(Event::DialogsChanged).await;
+    }
     if matches!(command, Command::RefreshDialogs | Command::MoreDialogs) {
         if matches!(command, Command::MoreDialogs) {
             *dialog_limit = dialog_limit.saturating_add(PAGE_SIZE);
