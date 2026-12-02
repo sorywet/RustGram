@@ -3,18 +3,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    pin::Pin,
-    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose};
-use grammers_client::{Client, media::Media, message::InputMessage};
-use tokio::io::{AsyncRead, ReadBuf};
+use grammers_client::{Client, media::{Media, Uploaded}, message::InputMessage, tl};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{Emitter, request};
-use crate::model::{Event, FILE_LIMIT};
+use crate::model::{DOWNLOAD_LIMIT, Event, UPLOAD_LIMIT};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
 const PREVIEW_LIMIT: usize = 12 * 1024 * 1024;
@@ -68,6 +66,25 @@ fn decode_preview(bytes: &[u8]) -> Result<eframe::egui::ColorImage> {
     ))
 }
 
+const PART_SIZE: usize = 512 * 1024;
+const BIG_FILE_THRESHOLD: usize = 10 * 1024 * 1024;
+
+fn part_count(size: usize) -> Result<i32> {
+    if size == 0 || size > UPLOAD_LIMIT {
+        bail!("Размер файла должен быть от 1 байта до 2000 МиБ.");
+    }
+    Ok(i32::try_from(size.div_ceil(PART_SIZE))?)
+}
+
+async fn read_part(reader: &mut (impl AsyncRead + Unpin), remaining: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; remaining.min(PART_SIZE)];
+    tokio::time::timeout(Duration::from_secs(30), reader.read_exact(&mut bytes))
+        .await
+        .context("Чтение файла остановилось.")?
+        .context("Файл изменился или чтение прервано.")?;
+    Ok(bytes)
+}
+
 pub(super) async fn prepare_file(
     client: &Client,
     path: &Path,
@@ -79,86 +96,67 @@ pub(super) async fn prepare_file(
     if !tokio::fs::metadata(path).await?.is_file() {
         bail!("Выберите обычный файл.");
     }
-    let file = tokio::fs::File::open(path)
+    let mut file = tokio::fs::File::open(path)
         .await
         .context("Не удалось открыть выбранный файл.")?;
     let info = file.metadata().await?;
-    if !info.is_file() || info.len() == 0 || info.len() > FILE_LIMIT as u64 {
-        bail!("Выберите обычный непустой файл размером до 64 МиБ.");
+    if !info.is_file() || info.len() > UPLOAD_LIMIT as u64 {
+        bail!("Выберите обычный файл размером до 2000 МиБ.");
     }
-    let size = info.len() as usize;
+    let size = usize::try_from(info.len())?;
+    let parts = part_count(size)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .context("Недопустимое имя файла.")?
         .to_owned();
-    let mut reader = ProgressReader {
-        file,
-        events,
-        read: 0,
-        reported: 0,
-        total: size,
-    };
-    events
-        .emit(Event::UploadProgress {
-            bytes: 0,
-            total: size,
-        })
-        .await?;
-    let uploaded = tokio::time::timeout(
-        TRANSFER_TIMEOUT,
-        client.upload_stream(&mut reader, size, name),
-    )
-    .await
-    .context("Загрузка файла не завершилась за 180 секунд.")?
-    .context("Не удалось загрузить файл в Telegram.")?;
-    if reader.read != size {
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
+    let file_id = i64::from_le_bytes(random);
+    let big = size > BIG_FILE_THRESHOLD;
+    let mut checksum = md5::Context::new();
+    let mut sent = 0;
+    events.emit(Event::UploadProgress { bytes: 0, total: size }).await?;
+    for index in 0..parts {
+        let bytes = read_part(&mut file, size - sent).await?;
+        let length = bytes.len();
+        let accepted = if big {
+            request(client.invoke(&tl::functions::upload::SaveBigFilePart {
+                file_id,
+                file_part: index,
+                file_total_parts: parts,
+                bytes,
+            })).await?
+        } else {
+            checksum.consume(&bytes);
+            request(client.invoke(&tl::functions::upload::SaveFilePart {
+                file_id,
+                file_part: index,
+                bytes,
+            })).await?
+        };
+        if !accepted {
+            bail!("Telegram не подтвердил сохранение части файла.");
+        }
+        sent += length;
+        events.emit(Event::UploadProgress { bytes: sent, total: size }).await?;
+    }
+    if sent != size || file.metadata().await?.len() != info.len() {
         bail!("Размер файла изменился во время загрузки.");
     }
-    let input = InputMessage::new().text(caption).reply_to(reply_to);
-    Ok(if photo {
-        input.photo(uploaded)
+    let raw = if big {
+        tl::types::InputFileBig { id: file_id, parts, name }.into()
     } else {
-        input.document(uploaded)
-    })
-}
-
-struct ProgressReader<'a> {
-    file: tokio::fs::File,
-    events: &'a Emitter,
-    read: usize,
-    reported: usize,
-    total: usize,
-}
-
-impl AsyncRead for ProgressReader<'_> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut TaskContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let before = buffer.filled().len();
-        let result = Pin::new(&mut self.file).poll_read(context, buffer);
-        if matches!(result, Poll::Ready(Ok(()))) {
-            self.read += buffer.filled().len() - before;
-            if self.read == self.total || self.read.saturating_sub(self.reported) >= 256 * 1024 {
-                // These are bytes read for upload, not server-confirmed message delivery.
-                if self
-                    .events
-                    .sender
-                    .try_send(Event::UploadProgress {
-                        bytes: self.read.min(self.total),
-                        total: self.total,
-                    })
-                    .is_ok()
-                {
-                    self.reported = self.read;
-                    self.events.context.request_repaint();
-                }
-            }
-        }
-        result
-    }
+        tl::types::InputFile {
+            id: file_id,
+            parts,
+            name,
+            md5_checksum: format!("{:x}", checksum.finalize()),
+        }.into()
+    };
+    let uploaded = Uploaded::from_raw(raw);
+    let input = InputMessage::new().text(caption).reply_to(reply_to);
+    Ok(if photo { input.photo(uploaded) } else { input.document(uploaded) })
 }
 
 pub(super) async fn download(
@@ -183,28 +181,21 @@ pub(super) async fn download(
     let mut output = NewDownload::create(&path)?;
     let total = media.size();
     let mut received = 0_usize;
-    tokio::time::timeout(TRANSFER_TIMEOUT, async {
-        let mut chunks = client.iter_download(media);
-        while let Some(chunk) = request(chunks.next()).await? {
-            received = received
-                .checked_add(chunk.len())
-                .filter(|size| *size <= FILE_LIMIT)
-                .context("Размер вложения превышает 64 МиБ.")?;
-            output.write_all(&chunk)?;
-            events
-                .emit(Event::TransferProgress {
-                    bytes: received,
-                    total,
-                })
-                .await?;
+    let mut chunks = client.iter_download(media);
+    while let Some(chunk) = request(chunks.next()).await? {
+        received = received
+            .checked_add(chunk.len())
+            .filter(|size| *size <= DOWNLOAD_LIMIT && total.is_none_or(|total| *size <= total))
+            .context("Размер вложения превышает объявленный размер или 4000 МиБ.")?;
+        if chunk.is_empty() {
+            break;
         }
-        if received == 0 || total.is_some_and(|size| size != received) {
-            bail!("Загрузка неполная или медиа недоступно.");
-        }
-        Ok::<(), anyhow::Error>(())
-    })
-    .await
-    .context("Скачивание не завершилось за 180 секунд.")??;
+        output.write_all(&chunk)?;
+        events.emit(Event::TransferProgress { bytes: received, total }).await?;
+    }
+    if received == 0 || total.is_some_and(|size| size != received) {
+        bail!("Загрузка неполная или медиа недоступно.");
+    }
     output.finish()
 }
 
@@ -283,6 +274,20 @@ impl Drop for NewDownload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn part_reader_is_bounded_and_rejects_truncation() {
+        let data = vec![42; PART_SIZE + 3];
+        let mut reader = std::io::Cursor::new(data);
+        assert_eq!(read_part(&mut reader, PART_SIZE + 3).await.unwrap().len(), PART_SIZE);
+        assert_eq!(read_part(&mut reader, 3).await.unwrap(), [42; 3]);
+        assert!(read_part(&mut reader, 1).await.is_err());
+        assert_eq!(part_count(1).unwrap(), 1);
+        assert_eq!(part_count(PART_SIZE + 1).unwrap(), 2);
+        assert_eq!(part_count(UPLOAD_LIMIT).unwrap(), 4000);
+        assert!(part_count(0).is_err());
+        assert!(part_count(UPLOAD_LIMIT + 1).is_err());
+    }
 
     #[test]
     fn preview_decodes_and_scales_jpeg() {

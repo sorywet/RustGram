@@ -3550,6 +3550,7 @@ dependencies = [
  "grammers-mtsender",
  "grammers-session",
  "image",
+ "md5",
  "qrcode",
  "tokio",
  "tokio-rustls",

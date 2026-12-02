@@ -6,7 +6,8 @@ use grammers_session::types::{PeerId, PeerRef};
 use zeroize::Zeroizing;
 
 pub const PAGE_SIZE: usize = 100;
-pub const FILE_LIMIT: usize = 64 * 1024 * 1024;
+pub const UPLOAD_LIMIT: usize = 2000 * 1024 * 1024;
+pub const DOWNLOAD_LIMIT: usize = 4000 * 1024 * 1024;
 
 pub fn validate_caption(text: &str) -> Result<(), &'static str> {
     if text.encode_utf16().count() > 1024 {
@@ -289,7 +290,7 @@ pub fn downloadable_media(message: &Message) -> Option<Media> {
         Media::Document(document) => document.raw.ttl_seconds.is_none(),
         _ => false,
     };
-    if allowed && media.size().is_none_or(|size| size <= FILE_LIMIT) {
+    if allowed && media.size().is_none_or(|size| size <= DOWNLOAD_LIMIT) {
         Some(media)
     } else {
         None

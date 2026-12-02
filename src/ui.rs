@@ -875,7 +875,7 @@ impl eframe::App for RustGram {
                     ui.label("Ожидание подтверждения отправки Telegram…");
                 } else if let Some((bytes, total)) = self.upload_progress {
                     ui.label(format!(
-                        "Подготовлено к загрузке: {} / {} КиБ",
+                        "Подтверждено Telegram: {} / {} КиБ",
                         bytes / 1024,
                         total / 1024
                     ));
