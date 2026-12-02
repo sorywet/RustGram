@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose};
+use grammers_client::{Client, media::Media, message::InputMessage};
+use grammers_session::types::PeerRef;
+
+use super::{Emitter, request};
+use crate::model::{Event, FILE_LIMIT};
+
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
+
+pub(super) async fn send_file(
+    client: &Client,
+    peer: PeerRef,
+    path: &Path,
+    caption: String,
+    photo: bool,
+    reply_to: Option<i32>,
+) -> Result<()> {
+    let info = fs::metadata(path).context("Не удалось открыть выбранный файл.")?;
+    if !info.is_file() || info.len() == 0 || info.len() > FILE_LIMIT as u64 {
+        bail!("Выберите обычный непустой файл размером до 64 МиБ.");
+    }
+    let uploaded = tokio::time::timeout(TRANSFER_TIMEOUT, client.upload_file(path))
+        .await
+        .context("Загрузка файла не завершилась за 180 секунд.")?
+        .context("Не удалось загрузить файл в Telegram.")?;
+    let input = InputMessage::new().text(caption).reply_to(reply_to);
+    let input = if photo {
+        input.photo(uploaded)
+    } else {
+        input.document(uploaded)
+    };
+    request(client.send_message(peer, input))
+        .await
+        .context("Отправка файла не подтверждена. Проверьте историю перед повтором.")?;
+    Ok(())
+}
+
+pub(super) async fn download(
+    client: &Client,
+    id: i32,
+    media: &Media,
+    events: &Emitter,
+) -> Result<PathBuf> {
+    let directory = directories::UserDirs::new()
+        .and_then(|dirs| dirs.download_dir().map(Path::to_owned))
+        .context("Не удалось определить папку загрузок.")?;
+    let name = match media {
+        Media::Photo(_) => "photo.jpg",
+        Media::Document(document) => document.name().unwrap_or("file.bin"),
+        _ => bail!("Этот тип медиа пока не поддерживается."),
+    };
+    let mut random = [0_u8; 12];
+    getrandom::fill(&mut random)
+        .map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
+    let suffix = general_purpose::URL_SAFE_NO_PAD.encode(random);
+    let name = format!("RustGram-{id}-{suffix}-{}", safe_name(name));
+    let path = directory.join(name);
+    let mut output = NewDownload::create(&path)?;
+    let total = media.size();
+    let mut received = 0_usize;
+    tokio::time::timeout(TRANSFER_TIMEOUT, async {
+        let mut chunks = client.iter_download(media);
+        while let Some(chunk) = request(chunks.next()).await? {
+            received = received
+                .checked_add(chunk.len())
+                .filter(|size| *size <= FILE_LIMIT)
+                .context("Размер вложения превышает 64 МиБ.")?;
+            output.file.write_all(&chunk)?;
+            events.emit(Event::TransferProgress { bytes: received, total }).await?;
+        }
+        if received == 0 || total.is_some_and(|size| size != received) {
+            bail!("Загрузка неполная или медиа недоступно.");
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .context("Скачивание не завершилось за 180 секунд.")??;
+    output.finish()
+}
+
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' ') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(100)
+        .collect();
+    let cleaned = cleaned.trim_matches(['.', ' ']);
+    if cleaned.is_empty() {
+        "file.bin".into()
+    } else {
+        cleaned.into()
+    }
+}
+
+struct NewDownload {
+    path: PathBuf,
+    file: File,
+    complete: bool,
+}
+
+impl NewDownload {
+    fn create(path: &Path) -> Result<Self> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path).context("Не удалось создать файл загрузки.")?;
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+            complete: false,
+        })
+    }
+
+    fn finish(mut self) -> Result<PathBuf> {
+        self.file.sync_all()?;
+        self.complete = true;
+        Ok(self.path.clone())
+    }
+}
+
+impl Drop for NewDownload {
+    fn drop(&mut self) {
+        if !self.complete {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_cannot_escape_download_directory() {
+        for name in ["../secret", "a/b", "a\\b", "C:\\file", ".", ""] {
+            let safe = safe_name(name);
+            assert!(!safe.contains(['/', '\\', ':']));
+            assert!(!safe.is_empty() && safe != "." && safe != "..");
+        }
+        assert_eq!(safe_name("photo.jpg"), "photo.jpg");
+    }
+
+    #[test]
+    fn download_never_overwrites_and_cleans_failed_file() {
+        let mut random = [0_u8; 12];
+        getrandom::fill(&mut random).unwrap();
+        let root = std::env::temp_dir().join(general_purpose::URL_SAFE_NO_PAD.encode(random));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("test.bin");
+        fs::write(&path, "original").unwrap();
+        assert!(NewDownload::create(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        fs::remove_file(&path).unwrap();
+        {
+            let mut download = NewDownload::create(&path).unwrap();
+            download.file.write_all(b"partial").unwrap();
+        }
+        assert!(!path.exists());
+        let mut download = NewDownload::create(&path).unwrap();
+        download.file.write_all(b"complete").unwrap();
+        assert_eq!(download.finish().unwrap(), path);
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

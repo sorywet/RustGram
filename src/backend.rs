@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod media;
 mod proxy;
 
 use std::{
@@ -332,6 +333,8 @@ async fn execute(
     let peer = match &command {
         Command::History { peer, .. }
         | Command::Send { peer, .. }
+        | Command::SendFile { peer, .. }
+        | Command::Download { peer, .. }
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
         | Command::Read { peer, .. }
@@ -392,6 +395,32 @@ async fn execute(
                 .context("Отправка не подтверждена. Проверьте историю перед повтором, чтобы не отправить дважды.")?;
             events.emit(Event::Sent { peer: peer.id }).await?;
             events.emit(Event::Changed).await?;
+        }
+        Command::SendFile {
+            path,
+            caption,
+            photo,
+            reply_to,
+            ..
+        } => {
+            validate_caption(&caption).map_err(anyhow::Error::msg)?;
+            if let Some(id) = reply_to {
+                let target = message_in_peer(client, peer, id).await?;
+                if !can_reply(&target) {
+                    bail!("На это сообщение нельзя ответить.");
+                }
+            }
+            media::send_file(client, peer, &path, caption, photo, reply_to).await?;
+            events.emit(Event::Sent { peer: peer.id }).await?;
+            events.emit(Event::Changed).await?;
+        }
+        Command::Download { id, .. } => {
+            let target = message_in_peer(client, peer, id).await?;
+            let media = downloadable_media(&target).context(
+                "Скачивание этого вложения недоступно (тип, размер или защита содержимого).",
+            )?;
+            let path = media::download(client, id, &media, events).await?;
+            events.emit(Event::Downloaded { path }).await?;
         }
         Command::Edit {
             id, original, text, ..

@@ -16,6 +16,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{backend::Backend, model::*};
 
+#[derive(Default)]
+struct AttachmentDraft {
+    path: String,
+    photo: bool,
+}
+
 struct EditDraft {
     id: i32,
     original: String,
@@ -49,6 +55,9 @@ pub struct RustGram {
     selected: Option<PeerRef>,
     messages: Vec<ChatMessage>,
     drafts: HashMap<PeerId, String>,
+    attachments: HashMap<PeerId, AttachmentDraft>,
+    transfer_progress: Option<(usize, Option<usize>)>,
+    notice: Option<String>,
     reply_targets: HashMap<PeerId, i32>,
     edits: HashMap<PeerId, EditDraft>,
     delete_confirmation: Option<(PeerId, i32)>,
@@ -117,6 +126,9 @@ impl RustGram {
             selected: None,
             messages: Vec::new(),
             drafts: HashMap::new(),
+            attachments: HashMap::new(),
+            transfer_progress: None,
+            notice: None,
             reply_targets: HashMap::new(),
             edits: HashMap::new(),
             delete_confirmation: None,
@@ -182,7 +194,16 @@ impl RustGram {
                 self.code.zeroize();
                 self.password.zeroize();
             }
-            Event::Done => self.pending = self.pending.saturating_sub(1),
+            Event::Done => {
+                self.pending = self.pending.saturating_sub(1);
+                self.transfer_progress = None;
+            }
+            Event::TransferProgress { bytes, total } => {
+                self.transfer_progress = Some((bytes, total));
+            }
+            Event::Downloaded { path } => {
+                self.notice = Some(format!("Файл сохранён: {}", path.display()));
+            }
             Event::Error(error) => self.error = Some(error),
             Event::Dialogs(dialogs) => {
                 self.dialogs = dialogs;
@@ -227,6 +248,7 @@ impl RustGram {
                     draft.zeroize();
                 }
                 self.reply_targets.remove(&peer);
+                self.attachments.remove(&peer);
             }
             Event::Edited { peer, id } => {
                 if self.edits.get(&peer).is_some_and(|edit| edit.id == id) {
@@ -266,6 +288,9 @@ impl RustGram {
                     draft.zeroize();
                 }
                 self.drafts.clear();
+                self.attachments.clear();
+                self.transfer_progress = None;
+                self.notice = None;
                 self.reply_targets.clear();
                 self.edits.clear();
                 self.delete_confirmation = None;
@@ -287,6 +312,7 @@ impl RustGram {
                 self.connect_after_proxy_change();
             }
             Event::Disconnected => {
+                self.transfer_progress = None;
                 self.connection_check = None;
                 self.message_search = None;
                 self.search_results = None;
@@ -304,6 +330,7 @@ impl RustGram {
             self.apply_event(event);
         }
         if self.backend.events.is_closed() {
+            self.transfer_progress = None;
             self.connection_check = None;
             self.stage = Stage::Setup;
             self.pending = 0;
@@ -352,6 +379,21 @@ impl eframe::App for RustGram {
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                if let Some((bytes, total)) = self.transfer_progress {
+                    ui.label(format!("Скачано: {} КиБ", bytes / 1024));
+                    if let Some(total) = total.filter(|size| *size > 0) {
+                        ui.add(egui::ProgressBar::new(bytes as f32 / total as f32));
+                    }
+                }
+                if let Some(notice) = &self.notice {
+                    let close = ui.horizontal_wrapped(|ui| {
+                        ui.label(notice);
+                        ui.button("×").clicked()
+                    });
+                    if close.inner {
+                        self.notice = None;
+                    }
+                }
             });
         }
         if self.stage == Stage::Ready {
@@ -396,6 +438,7 @@ mod tests {
             can_reply: true,
             can_edit: false,
             can_delete: false,
+            can_download: false,
         }
     }
 
@@ -491,6 +534,29 @@ mod tests {
         assert_eq!(app.reply_targets.get(&peer.id), Some(&7));
         app.apply_event(Event::Stage(Stage::Ready));
         assert!(app.reload_history);
+    }
+
+    #[test]
+    fn file_attachment_survives_failure_and_clears_on_confirmation() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        let other = test_peer(2);
+        app.attachments.insert(
+            peer.id,
+            AttachmentDraft {
+                path: "photo.jpg".into(),
+                photo: true,
+            },
+        );
+        app.drafts.insert(peer.id, "Подпись".into());
+        app.apply_event(Event::Error("Ошибка".into()));
+        app.apply_event(Event::Sent { peer: other.id });
+        assert!(app.attachments.contains_key(&peer.id));
+        assert_eq!(app.drafts[&peer.id], "Подпись");
+        app.apply_event(Event::Sent { peer: peer.id });
+        assert!(app.attachments.is_empty());
+        assert!(app.drafts[&peer.id].is_empty());
     }
 
     #[test]

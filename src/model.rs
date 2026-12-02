@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use grammers_client::{message::Message, peer::Peer};
+use std::path::PathBuf;
+
+use grammers_client::{media::Media, message::Message, peer::Peer, tl};
 use grammers_session::types::{PeerId, PeerRef};
 use zeroize::Zeroizing;
 
 pub const PAGE_SIZE: usize = 100;
+pub const FILE_LIMIT: usize = 64 * 1024 * 1024;
+
+pub fn validate_caption(text: &str) -> Result<(), &'static str> {
+    if text.encode_utf16().count() > 1024 {
+        Err("Подпись к файлу должна содержать не более 1024 единиц UTF-16.")
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Stage {
@@ -84,6 +95,27 @@ pub struct ChatMessage {
     pub can_reply: bool,
     pub can_edit: bool,
     pub can_delete: bool,
+    pub can_download: bool,
+}
+
+pub fn downloadable_media(message: &Message) -> Option<Media> {
+    let tl::enums::Message::Message(raw) = &message.raw else {
+        return None;
+    };
+    if raw.noforwards || raw.ttl_period.is_some() {
+        return None;
+    }
+    let media = message.media()?;
+    let allowed = match &media {
+        Media::Photo(photo) => photo.ttl_seconds().is_none(),
+        Media::Document(document) => document.raw.ttl_seconds.is_none(),
+        _ => false,
+    };
+    if allowed && media.size().is_none_or(|size| size <= FILE_LIMIT) {
+        Some(media)
+    } else {
+        None
+    }
 }
 
 pub fn can_edit_text(message: &Message) -> bool {
@@ -107,11 +139,22 @@ pub fn can_reply(message: &Message) -> bool {
 impl From<&Message> for ChatMessage {
     fn from(message: &Message) -> Self {
         let mut text = message.text().to_owned();
-        if message.media().is_some() {
+        if let Some(media) = message.media() {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str("[Медиа: просмотр ещё не поддерживается]");
+            match &media {
+                Media::Photo(_) => text.push_str("[Фото]"),
+                Media::Document(document) => {
+                    let name = document.name().unwrap_or("Файл");
+                    let name: String = name.chars().filter(|ch| !ch.is_control()).collect();
+                    text.push_str(&format!("[Файл: {name}]"));
+                }
+                Media::Sticker(_) => text.push_str("[Стикер]"),
+                Media::Poll(_) => text.push_str("[Опрос]"),
+                Media::Contact(_) => text.push_str("[Контакт]"),
+                _ => text.push_str("[Медиа: просмотр пока недоступен]"),
+            }
         }
         if text.is_empty() {
             text.push_str("[Служебное сообщение]");
@@ -131,6 +174,7 @@ impl From<&Message> for ChatMessage {
             can_reply: can_reply(message),
             can_edit: can_edit_text(message),
             can_delete: message.outgoing() && can_reply(message),
+            can_download: downloadable_media(message).is_some(),
         }
     }
 }
@@ -161,6 +205,17 @@ pub enum Command {
         peer: PeerRef,
         text: String,
         reply_to: Option<i32>,
+    },
+    SendFile {
+        peer: PeerRef,
+        path: PathBuf,
+        caption: String,
+        photo: bool,
+        reply_to: Option<i32>,
+    },
+    Download {
+        peer: PeerRef,
+        id: i32,
     },
     Edit {
         peer: PeerRef,
@@ -198,6 +253,13 @@ pub enum Event {
     },
     Sent {
         peer: PeerId,
+    },
+    TransferProgress {
+        bytes: usize,
+        total: Option<usize>,
+    },
+    Downloaded {
+        path: PathBuf,
     },
     Edited {
         peer: PeerId,
@@ -243,6 +305,13 @@ mod tests {
         ] {
             assert!(validate_phone(phone).is_err(), "{phone}");
         }
+    }
+
+    #[test]
+    fn captions_allow_empty_but_enforce_utf16_limit() {
+        assert!(validate_caption("").is_ok());
+        assert!(validate_caption(&"😀".repeat(512)).is_ok());
+        assert!(validate_caption(&"😀".repeat(513)).is_err());
     }
 
     #[test]

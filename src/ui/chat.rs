@@ -70,7 +70,23 @@ impl RustGram {
         let mut cancel = false;
         let editing = self.edits.contains_key(&peer.id);
         let reply = self.reply_targets.get(&peer.id).copied();
+        let mut remove_attachment = false;
         ui.add_enabled_ui(self.pending == 0, |ui| {
+            if !editing {
+                if let Some(attachment) = self.attachments.get_mut(&peer.id) {
+                    ui.horizontal(|ui| {
+                        remove_attachment = ui.button("×").clicked();
+                        ui.label("Путь к файлу");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut attachment.path)
+                                .desired_width((ui.available_width() - 12.0).max(64.0)),
+                        );
+                    });
+                    ui.checkbox(&mut attachment.photo, "Отправить как фото");
+                } else if ui.button("Прикрепить файл").clicked() {
+                    self.attachments.insert(peer.id, AttachmentDraft::default());
+                }
+            }
             if editing || reply.is_some() {
                 ui.horizontal(|ui| {
                     cancel = ui.button("×").on_hover_text("Отменить").clicked();
@@ -88,6 +104,7 @@ impl RustGram {
                     }
                 });
             }
+            let attachment = self.attachments.get(&peer.id).filter(|_| !editing);
             let draft = if let Some(edit) = self.edits.get_mut(&peer.id) {
                 &mut edit.text
             } else {
@@ -108,14 +125,19 @@ impl RustGram {
                 } else {
                     "Отправить"
                 };
-                send = ui
-                    .add_enabled(validate_message(draft).is_ok(), egui::Button::new(label))
-                    .clicked()
-                    || shortcut;
+                let valid = if let Some(attachment) = attachment {
+                    !attachment.path.trim().is_empty() && validate_caption(draft).is_ok()
+                } else {
+                    validate_message(draft).is_ok()
+                };
+                send = ui.add_enabled(valid, egui::Button::new(label)).clicked()
+                    || shortcut && valid;
                 ui.label("Ctrl/Cmd + Enter");
             });
         });
-        if cancel {
+        if remove_attachment {
+            self.attachments.remove(&peer.id);
+        } else if cancel {
             if editing {
                 self.edits.remove(&peer.id);
             } else {
@@ -129,6 +151,14 @@ impl RustGram {
                     original: edit.original.clone(),
                     text: edit.text.clone(),
                 }
+            } else if let Some(attachment) = self.attachments.get(&peer.id) {
+                Command::SendFile {
+                    peer,
+                    path: attachment.path.trim().into(),
+                    caption: self.drafts.get(&peer.id).cloned().unwrap_or_default(),
+                    photo: attachment.photo,
+                    reply_to: reply,
+                }
             } else {
                 Command::Send {
                     peer,
@@ -136,11 +166,12 @@ impl RustGram {
                     reply_to: reply,
                 }
             };
-            let text = match &command {
-                Command::Edit { text, .. } | Command::Send { text, .. } => text,
+            let valid = match &command {
+                Command::Edit { text, .. } | Command::Send { text, .. } => validate_message(text),
+                Command::SendFile { caption, .. } => validate_caption(caption),
                 _ => unreachable!(),
             };
-            match validate_message(text) {
+            match valid {
                 Ok(()) => {
                     self.error = None;
                     self.submit(command);
@@ -321,6 +352,11 @@ impl RustGram {
                 MessageAction::Delete => {
                     self.delete_confirmation = Some((peer.id, id));
                 }
+                MessageAction::Download => {
+                    self.error = None;
+                    self.notice = None;
+                    self.submit(Command::Download { peer, id });
+                }
             }
         }
         let newest = self.messages.last().map(|message| message.id);
@@ -451,6 +487,7 @@ enum MessageAction {
     Reply,
     Edit,
     Delete,
+    Download,
 }
 
 // Layout reference: Telegram Desktop, Telegram/SourceFiles/ui/chat/chat.style.
@@ -536,6 +573,14 @@ fn message_bubble(
                             ui.close();
                         }
                     });
+                    if message.can_download
+                        && ui
+                            .add_enabled(actions_enabled, egui::Button::new("Скачать"))
+                            .on_hover_text("Сохранить в папку загрузок")
+                            .clicked()
+                    {
+                        action = Some(MessageAction::Download);
+                    }
                     let date = if message.edited {
                         format!("изменено · {}", message.date)
                     } else {
