@@ -361,7 +361,7 @@ impl RustGram {
             .id_salt("message_search_results")
             .show(ui, |ui| {
                 for message in messages {
-                    let _ = message_bubble(ui, message, false);
+                    let _ = message_bubble(ui, message, false, None);
                     if ui
                         .add_enabled(self.pending == 0, egui::Button::new("Перейти к сообщению"))
                         .clicked()
@@ -497,6 +497,7 @@ impl RustGram {
                             ui,
                             message,
                             self.pending == 0 && !self.edits.contains_key(&peer.id),
+                            self.previews.get(&(peer.id, message.id)),
                         )
                     });
                     if self.scroll_target == Some(message.id) {
@@ -545,6 +546,17 @@ impl RustGram {
                 }
                 MessageAction::Delete => {
                     self.delete_confirmation = Some((peer.id, id));
+                }
+                MessageAction::Preview => {
+                    self.error = None;
+                    let (cancel, receiver) = tokio::sync::oneshot::channel();
+                    if self.submit(Command::PreviewPhoto {
+                        peer,
+                        id,
+                        cancel: receiver,
+                    }) {
+                        self.download_cancel = Some(cancel);
+                    }
                 }
                 MessageAction::Download => {
                     self.error = None;
@@ -744,6 +756,7 @@ enum MessageAction {
     Edit,
     Delete,
     Download,
+    Preview,
 }
 
 // Layout reference: Telegram Desktop, Telegram/SourceFiles/ui/chat/chat.style.
@@ -751,6 +764,7 @@ fn message_bubble(
     ui: &mut egui::Ui,
     message: &ChatMessage,
     actions_enabled: bool,
+    preview: Option<&egui::TextureHandle>,
 ) -> (bool, Option<MessageAction>) {
     let dark = ui.visuals().dark_mode;
     let fill = match (dark, message.outgoing) {
@@ -829,6 +843,13 @@ fn message_bubble(
                             ui.close();
                         }
                     });
+                    if message.can_preview {
+                        if let Some(texture) = preview {
+                            ui.add(egui::Image::new((texture.id(), texture.size_vec2())).max_width(width).max_height(280.0));
+                        } else if ui.add_enabled(actions_enabled, egui::Button::new("Показать фото")).clicked() {
+                            action = Some(MessageAction::Preview);
+                        }
+                    }
                     if message.can_download
                         && ui
                             .add_enabled(actions_enabled, egui::Button::new("Скачать"))

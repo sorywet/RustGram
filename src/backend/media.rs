@@ -15,6 +15,56 @@ use super::{Emitter, request};
 use crate::model::{Event, FILE_LIMIT};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
+const PREVIEW_LIMIT: usize = 12 * 1024 * 1024;
+
+pub(super) async fn preview(
+    client: &Client,
+    media: &Media,
+    events: &Emitter,
+) -> Result<eframe::egui::ColorImage> {
+    if !matches!(media, Media::Photo(_)) || media.size().is_some_and(|size| size > PREVIEW_LIMIT) {
+        bail!("Предпросмотр доступен для обычных фотографий до 12 МиБ.");
+    }
+    let bytes = tokio::time::timeout(TRANSFER_TIMEOUT, async {
+        let mut bytes = Vec::new();
+        let mut chunks = client.iter_download(media);
+        while let Some(chunk) = request(chunks.next()).await? {
+            if bytes.len().saturating_add(chunk.len()) > PREVIEW_LIMIT {
+                bail!("Фото превышает лимит предпросмотра.");
+            }
+            bytes.extend_from_slice(&chunk);
+            events.emit(Event::TransferProgress {
+                bytes: bytes.len(),
+                total: media.size(),
+            }).await?;
+        }
+        Ok::<_, anyhow::Error>(bytes)
+    })
+    .await
+    .context("Не удалось загрузить предпросмотр.")??;
+    tokio::task::spawn_blocking(move || decode_preview(&bytes))
+        .await
+        .context("Декодирование фото прервано.")?
+}
+
+fn decode_preview(bytes: &[u8]) -> Result<eframe::egui::ColorImage> {
+    let mut reader = image::ImageReader::with_format(
+        std::io::Cursor::new(bytes),
+        image::ImageFormat::Jpeg,
+    );
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().context("Не удалось декодировать JPEG.")?;
+    let image = image.thumbnail(640, 640).into_rgba8();
+    let dimensions = [image.width() as usize, image.height() as usize];
+    Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
+        dimensions,
+        image.as_raw(),
+    ))
+}
 
 pub(super) async fn send_file(
     client: &Client,
@@ -137,12 +187,18 @@ impl NewDownload {
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
-        self.file.as_mut().context("Файл загрузки закрыт.")?.write_all(bytes)?;
+        self.file
+            .as_mut()
+            .context("Файл загрузки закрыт.")?
+            .write_all(bytes)?;
         Ok(())
     }
 
     fn finish(mut self) -> Result<PathBuf> {
-        self.file.take().context("Файл загрузки закрыт.")?.sync_all()?;
+        self.file
+            .take()
+            .context("Файл загрузки закрыт.")?
+            .sync_all()?;
         self.complete = true;
         Ok(self.path.clone())
     }
@@ -160,6 +216,15 @@ impl Drop for NewDownload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_decodes_and_scales_jpeg() {
+        let image = image::DynamicImage::new_rgb8(1280, 640);
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut encoded, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(decode_preview(encoded.get_ref()).unwrap().size, [640, 320]);
+        assert!(decode_preview(b"invalid jpeg").is_err());
+    }
 
     #[test]
     fn file_names_cannot_escape_download_directory() {

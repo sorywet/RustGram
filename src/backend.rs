@@ -437,6 +437,7 @@ async fn execute(
         | Command::Send { peer, .. }
         | Command::SendFile { peer, .. }
         | Command::Download { peer, .. }
+        | Command::PreviewPhoto { peer, .. }
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
         | Command::Read { peer, .. }
@@ -553,6 +554,25 @@ async fn execute(
             media::send_file(client, peer, &path, caption, photo, reply_to).await?;
             events.emit(Event::Sent { peer: peer.id }).await?;
             events.emit(Event::Changed).await?;
+        }
+        Command::PreviewPhoto { id, cancel, .. } => {
+            let result = tokio::select! {
+                biased;
+                _ = cancel => None,
+                result = async {
+                    let target = message_in_peer(client, peer, id).await?;
+                    let media = downloadable_media(&target).context("Фото недоступно.")?;
+                    media::preview(client, &media, events).await
+                } => Some(result),
+            };
+            match result {
+                Some(image) => events.emit(Event::PhotoPreview {
+                    peer: peer.id,
+                    id,
+                    image: image?,
+                }).await?,
+                None => events.emit(Event::DownloadCancelled).await?,
+            }
         }
         Command::Download { id, cancel, .. } => {
             let result = tokio::select! {

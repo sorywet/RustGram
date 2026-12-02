@@ -156,6 +156,7 @@ pub struct ChatMessage {
     pub can_edit: bool,
     pub can_delete: bool,
     pub can_download: bool,
+    pub can_preview: bool,
 }
 
 pub fn downloadable_media(message: &Message) -> Option<Media> {
@@ -235,6 +236,7 @@ impl From<&Message> for ChatMessage {
             can_edit: can_edit_text(message),
             can_delete: message.outgoing() && can_reply(message),
             can_download: downloadable_media(message).is_some(),
+            can_preview: matches!(downloadable_media(message), Some(Media::Photo(_))),
         }
     }
 }
@@ -284,6 +286,11 @@ pub enum Command {
         caption: String,
         photo: bool,
         reply_to: Option<i32>,
+    },
+    PreviewPhoto {
+        peer: PeerRef,
+        id: i32,
+        cancel: tokio::sync::oneshot::Receiver<()>,
     },
     Download {
         peer: PeerRef,
@@ -352,6 +359,11 @@ pub enum Event {
         path: PathBuf,
     },
     DownloadCancelled,
+    PhotoPreview {
+        peer: PeerId,
+        id: i32,
+        image: eframe::egui::ColorImage,
+    },
     Edited {
         peer: PeerId,
         id: i32,

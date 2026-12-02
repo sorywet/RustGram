@@ -17,6 +17,7 @@ getrandom = "=0.4.3"
 grammers-client = { version = "=0.12.0", default-features = false, features = ["fs"] }
 grammers-mtsender = { version = "=0.12.0", features = ["proxy"] }
 grammers-session = "=0.12.0"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 qrcode = { version = "0.14.1", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }
 url = "2.5"

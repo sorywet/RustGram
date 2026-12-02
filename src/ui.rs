@@ -68,6 +68,8 @@ pub struct RustGram {
     attachments: HashMap<PeerId, AttachmentDraft>,
     transfer_progress: Option<(usize, Option<usize>)>,
     download_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    previews: HashMap<(PeerId, i32), egui::TextureHandle>,
+    preview_context: egui::Context,
     notice: Option<String>,
     reply_targets: HashMap<PeerId, i32>,
     edits: HashMap<PeerId, EditDraft>,
@@ -151,6 +153,8 @@ impl RustGram {
             attachments: HashMap::new(),
             transfer_progress: None,
             download_cancel: None,
+            previews: HashMap::new(),
+            preview_context: context.clone(),
             notice: None,
             reply_targets: HashMap::new(),
             edits: HashMap::new(),
@@ -226,8 +230,22 @@ impl RustGram {
             Event::TransferProgress { bytes, total } => {
                 self.transfer_progress = Some((bytes, total));
             }
+            Event::PhotoPreview { peer, id, image } => {
+                if self.previews.len() >= 24
+                    && !self.previews.contains_key(&(peer, id))
+                    && let Some(key) = self.previews.keys().next().copied()
+                {
+                    self.previews.remove(&key);
+                }
+                let texture = self.preview_context.load_texture(
+                    format!("preview-{id}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.previews.insert((peer, id), texture);
+            }
             Event::DownloadCancelled => {
-                self.notice = Some("Скачивание отменено.".into());
+                self.notice = Some("Передача отменена.".into());
             }
             Event::Downloaded { path } => {
                 self.notice = Some(format!("Файл сохранён: {}", path.display()));
@@ -358,6 +376,7 @@ impl RustGram {
                 }
             }
             Event::Deleted { peer, id } => {
+                self.previews.remove(&(peer, id));
                 if self.selected.is_some_and(|selected| selected.id == peer) {
                     self.messages.retain(|message| message.id != id);
                 }
@@ -372,10 +391,12 @@ impl RustGram {
                 }
             }
             Event::Changed => {
+                self.previews.clear();
                 self.dirty = true;
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.previews.clear();
                 self.connection_check = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
@@ -425,6 +446,7 @@ impl RustGram {
                 self.connect_after_proxy_change();
             }
             Event::Disconnected => {
+                self.previews.clear();
                 self.transfer_progress = None;
                 self.download_cancel = None;
                 self.connection_check = None;
@@ -444,6 +466,7 @@ impl RustGram {
             self.apply_event(event);
         }
         if self.backend.events.is_closed() {
+            self.previews.clear();
             self.transfer_progress = None;
             self.download_cancel = None;
             self.connection_check = None;
@@ -498,7 +521,7 @@ impl eframe::App for RustGram {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 if self.download_cancel.is_some()
-                    && ui.button("Отменить скачивание").clicked()
+                    && ui.button("Отменить передачу").clicked()
                     && let Some(cancel) = self.download_cancel.take()
                 {
                     let _ = cancel.send(());
@@ -563,6 +586,7 @@ mod tests {
             can_edit: false,
             can_delete: false,
             can_download: false,
+            can_preview: false,
         }
     }
 
