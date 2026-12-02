@@ -67,6 +67,10 @@ pub fn supported_peer(peer: &Peer) -> bool {
 pub struct Dialog {
     pub peer: PeerRef,
     pub title: String,
+    pub preview: String,
+    pub date: String,
+    pub unread: i32,
+    pub pinned: bool,
 }
 
 pub struct ChatMessage {
@@ -148,6 +152,10 @@ pub enum Command {
         peer: PeerRef,
         max_id: i32,
     },
+    Search {
+        peer: PeerRef,
+        query: String,
+    },
     Typing(PeerRef),
     Send {
         peer: PeerRef,
@@ -178,6 +186,11 @@ pub enum Event {
         peer: PeerId,
         messages: Vec<ChatMessage>,
         older: bool,
+    },
+    SearchResults {
+        peer: PeerId,
+        query: String,
+        messages: Vec<ChatMessage>,
     },
     Sent {
         peer: PeerId,

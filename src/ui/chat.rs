@@ -33,13 +33,9 @@ impl RustGram {
                 for index in range {
                     let dialog = visible[index];
                     let active = self.selected.is_some_and(|peer| peer.id == dialog.peer.id);
-                    let response = ui.add_enabled(
-                        self.pending == 0,
-                        egui::Button::new(&dialog.title)
-                            .selected(active)
-                            .truncate()
-                            .min_size(egui::vec2(ui.available_width(), 62.0)),
-                    );
+                    let response = ui
+                        .add_enabled_ui(self.pending == 0, |ui| dialog_row(ui, dialog, active))
+                        .inner;
                     if response.on_hover_text(&dialog.title).clicked() {
                         selected = Some(dialog.peer);
                     }
@@ -53,6 +49,8 @@ impl RustGram {
             && self.selected.is_none_or(|current| current.id != peer.id)
         {
             self.selected = Some(peer);
+            self.message_search = None;
+            self.search_results = None;
             self.delete_confirmation = None;
             self.messages.clear();
             self.read = None;
@@ -183,6 +181,21 @@ impl RustGram {
         });
     }
 
+    fn search_view(&self, ui: &mut egui::Ui) {
+        let Some((_, messages)) = &self.search_results else {
+            ui.label("Введите запрос или повторите поиск после обновления чата.");
+            return;
+        };
+        ui.label(format!("Найдено: {} (до {PAGE_SIZE})", messages.len()));
+        egui::ScrollArea::vertical()
+            .id_salt("message_search_results")
+            .show(ui, |ui| {
+                for message in messages {
+                    let _ = message_bubble(ui, message, false);
+                }
+            });
+    }
+
     pub(super) fn conversation(&mut self, ui: &mut egui::Ui) {
         let Some(peer) = self.selected else {
             ui.centered_and_justified(|ui| {
@@ -196,9 +209,52 @@ impl RustGram {
             .find(|dialog| dialog.peer.id == peer.id)
             .map(|dialog| dialog.title.as_str())
             .unwrap_or("Диалог");
+        let title = title.to_owned();
         egui::Panel::top("conversation_title").show(ui, |ui| {
-            ui.heading(title);
+            ui.horizontal(|ui| {
+                ui.heading(title);
+                if ui.button("Поиск").clicked() {
+                    if self.message_search.is_some() {
+                        self.message_search = None;
+                        self.search_results = None;
+                    } else {
+                        self.message_search = Some(String::new());
+                    }
+                }
+            });
+            let mut requested = None;
+            if let Some(query) = &mut self.message_search {
+                ui.horizontal(|ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(query)
+                            .hint_text("Поиск сообщений в чате")
+                            .desired_width((ui.available_width() - 92.0).max(64.0)),
+                    );
+                    if response.changed() {
+                        self.search_results = None;
+                    }
+                    let ready = self.pending == 0
+                        && !query.trim().is_empty()
+                        && query.trim().len() <= 1024;
+                    if ui.add_enabled(ready, egui::Button::new("Найти")).clicked()
+                        || ready
+                            && response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        requested = Some(query.trim().to_owned());
+                    }
+                });
+            }
+            if let Some(query) = requested {
+                self.search_results = None;
+                self.error = None;
+                self.submit(Command::Search { peer, query });
+            }
         });
+        if self.message_search.is_some() {
+            self.search_view(ui);
+            return;
+        }
         egui::Panel::bottom("composer").show(ui, |ui| {
             self.confirm_delete(ui, peer);
             self.composer(ui, peer);
@@ -279,6 +335,113 @@ impl RustGram {
             self.read = Some((peer.id, max_id));
         }
     }
+}
+
+// Telegram Desktop: dialogs/dialogs.style (62px row, 46px avatar).
+fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 62.0), egui::Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter_at(rect);
+    let visual = ui.visuals();
+    let fill = if active {
+        theme::ACCENT
+    } else if response.hovered() {
+        visual.widgets.hovered.bg_fill
+    } else {
+        visual.panel_fill
+    };
+    painter.rect_filled(rect, 0.0, fill);
+    let avatar = rect.left_top() + egui::vec2(33.0, 31.0);
+    painter.circle_filled(avatar, 23.0, theme::ACCENT);
+    let initials: String = dialog
+        .title
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    painter.text(
+        avatar,
+        egui::Align2::CENTER_CENTER,
+        initials,
+        egui::FontId::proportional(17.0),
+        egui::Color32::WHITE,
+    );
+    let foreground = if active {
+        egui::Color32::WHITE
+    } else {
+        visual.text_color()
+    };
+    let secondary = if active {
+        egui::Color32::from_rgb(230, 240, 250)
+    } else {
+        visual.weak_text_color()
+    };
+    let date = dialog.date.get(11..16).unwrap_or("");
+    let marker = if dialog.unread > 0 {
+        dialog.unread.min(999).to_string()
+    } else if dialog.pinned {
+        "•".into()
+    } else {
+        String::new()
+    };
+    let text_left = rect.left() + 68.0;
+    let text_width = (rect.right() - text_left - 62.0).max(1.0);
+    let text_painter = painter.with_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.top()),
+        egui::pos2(text_left + text_width, rect.bottom()),
+    ));
+    text_painter.text(
+        egui::pos2(text_left, rect.top() + 10.0),
+        egui::Align2::LEFT_TOP,
+        &dialog.title,
+        egui::FontId::proportional(14.0),
+        foreground,
+    );
+    text_painter.text(
+        egui::pos2(text_left, rect.top() + 34.0),
+        egui::Align2::LEFT_TOP,
+        &dialog.preview,
+        egui::FontId::proportional(13.0),
+        secondary,
+    );
+    painter.text(
+        rect.right_top() + egui::vec2(-10.0, 10.0),
+        egui::Align2::RIGHT_TOP,
+        date,
+        egui::FontId::proportional(12.0),
+        secondary,
+    );
+    if !marker.is_empty() {
+        let center = rect.right_bottom() + egui::vec2(-21.0, -17.0);
+        painter.rect_filled(
+            egui::Rect::from_center_size(center, egui::vec2(30.0, 19.0)),
+            10.0,
+            if active {
+                egui::Color32::WHITE
+            } else {
+                theme::ACCENT
+            },
+        );
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            marker,
+            egui::FontId::proportional(12.0),
+            if active {
+                theme::ACCENT
+            } else {
+                egui::Color32::WHITE
+            },
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), &dialog.title)
+    });
+    response
 }
 
 enum MessageAction {

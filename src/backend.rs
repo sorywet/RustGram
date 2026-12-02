@@ -243,9 +243,28 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
             if !supported_peer(dialog.peer()) {
                 continue;
             }
+            let (unread, pinned) = match &dialog.raw {
+                grammers_client::tl::enums::Dialog::Dialog(raw) => {
+                    (raw.unread_count, raw.pinned)
+                }
+                _ => (0, false),
+            };
+            let (preview, date) = dialog.last_message.as_ref().map_or_else(
+                || (String::new(), String::new()),
+                |message| {
+                    let message = ChatMessage::from(message);
+                    let prefix = if message.outgoing { "Вы: " } else { "" };
+                    let preview = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    (format!("{prefix}{preview}"), message.date)
+                },
+            );
             dialogs.push(Dialog {
                 peer: dialog.peer_ref(),
                 title: dialog.peer().name().unwrap_or("Без имени").to_owned(),
+                preview,
+                date,
+                unread,
+                pinned,
             });
         }
         Ok::<_, grammers_client::InvocationError>(dialogs)
@@ -300,6 +319,7 @@ async fn execute(
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
         | Command::Read { peer, .. }
+        | Command::Search { peer, .. }
         | Command::Typing(peer) => *peers
             .get(&peer.id)
             .context("Диалог недоступен. Обновите список диалогов.")?,
@@ -316,6 +336,29 @@ async fn execute(
                     peer: peer.id,
                     messages: messages.iter().map(ChatMessage::from).collect(),
                     older: before.is_some(),
+                })
+                .await?;
+        }
+        Command::Search { query, .. } => {
+            if query.trim().is_empty() || query.len() > 1024 {
+                bail!("Введите запрос длиной до 1024 байт.");
+            }
+            let messages = request(async {
+                let mut iterator = client.search_messages(peer).query(&query).limit(PAGE_SIZE);
+                let mut messages = Vec::new();
+                while let Some(message) = iterator.next().await? {
+                    if message.peer_id() == peer.id {
+                        messages.push(ChatMessage::from(&message));
+                    }
+                }
+                Ok::<_, grammers_client::InvocationError>(messages)
+            })
+            .await?;
+            events
+                .emit(Event::SearchResults {
+                    peer: peer.id,
+                    query,
+                    messages,
                 })
                 .await?;
         }

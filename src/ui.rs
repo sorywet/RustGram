@@ -43,6 +43,8 @@ pub struct RustGram {
     password: Zeroizing<String>,
     dialogs: Vec<Dialog>,
     dialog_search: String,
+    message_search: Option<String>,
+    search_results: Option<(String, Vec<ChatMessage>)>,
     selected: Option<PeerRef>,
     messages: Vec<ChatMessage>,
     drafts: HashMap<PeerId, String>,
@@ -108,6 +110,8 @@ impl RustGram {
             password: Zeroizing::new(String::new()),
             dialogs: Vec::new(),
             dialog_search: String::new(),
+            message_search: None,
+            search_results: None,
             selected: None,
             messages: Vec::new(),
             drafts: HashMap::new(),
@@ -178,6 +182,8 @@ impl RustGram {
                 }) {
                     self.selected = None;
                     self.messages.clear();
+                    self.message_search = None;
+                    self.search_results = None;
                     self.delete_confirmation = None;
                 }
             }
@@ -197,6 +203,15 @@ impl RustGram {
                     messages.append(&mut self.messages);
                 }
                 self.messages = messages;
+            }
+            Event::SearchResults {
+                peer,
+                query,
+                messages,
+            } if self.selected.is_some_and(|selected| selected.id == peer)
+                && self.message_search.as_deref().map(str::trim) == Some(query.as_str()) =>
+            {
+                self.search_results = Some((query, messages));
             }
             Event::Sent { peer } => {
                 if let Some(draft) = self.drafts.get_mut(&peer) {
@@ -223,13 +238,18 @@ impl RustGram {
                     self.delete_confirmation = None;
                 }
             }
-            Event::Changed => self.dirty = true,
+            Event::Changed => {
+                self.dirty = true;
+                self.search_results = None;
+            }
             Event::LoggedOut => {
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
                 self.dialogs.clear();
                 self.dialog_search.clear();
+                self.message_search = None;
+                self.search_results = None;
                 self.messages.clear();
                 self.selected = None;
                 for draft in self.drafts.values_mut() {
@@ -246,6 +266,8 @@ impl RustGram {
                 self.password.zeroize();
             }
             Event::Reconnect => {
+                self.message_search = None;
+                self.search_results = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
@@ -255,6 +277,8 @@ impl RustGram {
                 self.connect_after_proxy_change();
             }
             Event::Disconnected => {
+                self.message_search = None;
+                self.search_results = None;
                 self.delete_confirmation = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
@@ -455,6 +479,37 @@ mod tests {
         assert_eq!(app.reply_targets.get(&peer.id), Some(&7));
         app.apply_event(Event::Stage(Stage::Ready));
         assert!(app.reload_history);
+    }
+
+    #[test]
+    fn search_results_never_replace_history_or_cross_peers() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.messages = vec![test_message(4)];
+        app.message_search = Some("найти".into());
+        app.apply_event(Event::SearchResults {
+            peer: test_peer(2).id,
+            query: "найти".into(),
+            messages: vec![test_message(1)],
+        });
+        assert!(app.search_results.is_none());
+        app.apply_event(Event::SearchResults {
+            peer: peer.id,
+            query: "старый".into(),
+            messages: vec![test_message(2)],
+        });
+        assert!(app.search_results.is_none());
+        app.apply_event(Event::SearchResults {
+            peer: peer.id,
+            query: "найти".into(),
+            messages: vec![test_message(3)],
+        });
+        assert_eq!(app.search_results.as_ref().unwrap().1[0].id, 3);
+        assert_eq!(app.messages[0].id, 4);
+        app.apply_event(Event::Changed);
+        assert!(app.search_results.is_none());
     }
 
     #[test]
