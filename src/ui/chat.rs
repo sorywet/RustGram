@@ -4,11 +4,37 @@ use super::*;
 impl RustGram {
     pub(super) fn dialogs(&mut self, ui: &mut egui::Ui) {
         ui.heading("Диалоги");
-        ui.add(
+        let response = ui.add(
             egui::TextEdit::singleline(&mut self.dialog_search)
                 .hint_text("Поиск по чатам")
                 .desired_width(f32::INFINITY),
         );
+        if response.changed() {
+            self.global_results = None;
+            self.global_search = false;
+        }
+        let query = self.dialog_search.trim().to_owned();
+        if ui
+            .add_enabled(
+                self.pending == 0 && !query.is_empty() && query.len() <= 1024,
+                egui::Button::new("Искать сообщения везде"),
+            )
+            .clicked()
+        {
+            self.global_search = true;
+            self.global_results = None;
+            self.error = None;
+            self.submit(Command::GlobalSearch { query });
+        }
+        if self.global_search {
+            if ui.button("Назад к чатам").clicked() {
+                self.global_search = false;
+                self.global_results = None;
+            } else {
+                self.global_search_view(ui);
+                return;
+            }
+        }
         if ui
             .add_enabled(self.pending == 0, egui::Button::new("Обновить"))
             .clicked()
@@ -49,6 +75,10 @@ impl RustGram {
             && self.selected.is_none_or(|current| current.id != peer.id)
         {
             self.selected = Some(peer);
+            self.external_title = None;
+            self.historical = false;
+            self.newer_available = false;
+            self.scroll_target = None;
             self.message_search = None;
             self.search_results = None;
             self.delete_confirmation = None;
@@ -212,19 +242,79 @@ impl RustGram {
         });
     }
 
-    fn search_view(&self, ui: &mut egui::Ui) {
+    fn global_search_view(&mut self, ui: &mut egui::Ui) {
+        let Some((_, hits)) = &self.global_results else {
+            ui.label("Поиск сообщений во всех чатах");
+            return;
+        };
+        ui.label(format!("Результаты: {} (до {PAGE_SIZE})", hits.len()));
+        let mut selected = None;
+        egui::ScrollArea::vertical()
+            .id_salt("global_messages")
+            .show(ui, |ui| {
+                for hit in hits {
+                    let preview: String = hit.message.text.chars().take(140).collect();
+                    if ui
+                        .add_enabled(
+                            self.pending == 0,
+                            egui::Button::new(format!("{}\n{preview}", hit.title)).wrap(),
+                        )
+                        .clicked()
+                    {
+                        selected = Some((hit.peer, hit.title.clone(), hit.message.id));
+                    }
+                }
+            });
+        if let Some((peer, title, id)) = selected {
+            self.error = None;
+            if self.submit(Command::Navigate {
+                peer,
+                direction: HistoryDirection::Around(id),
+            }) {
+                self.selected = Some(peer);
+                self.external_title = Some(title);
+                self.messages.clear();
+                self.message_search = None;
+                self.search_results = None;
+                self.global_search = false;
+                self.global_results = None;
+                self.delete_confirmation = None;
+                self.historical = true;
+                self.newer_available = false;
+                self.scroll_target = None;
+                self.read = None;
+                self.last_typing = None;
+            }
+        }
+    }
+
+    fn search_view(&mut self, ui: &mut egui::Ui, peer: PeerRef) {
         let Some((_, messages)) = &self.search_results else {
             ui.label("Введите запрос или повторите поиск после обновления чата.");
             return;
         };
         ui.label(format!("Найдено: {} (до {PAGE_SIZE})", messages.len()));
+        let mut target = None;
         egui::ScrollArea::vertical()
             .id_salt("message_search_results")
             .show(ui, |ui| {
                 for message in messages {
                     let _ = message_bubble(ui, message, false);
+                    if ui
+                        .add_enabled(self.pending == 0, egui::Button::new("Перейти к сообщению"))
+                        .clicked()
+                    {
+                        target = Some(message.id);
+                    }
                 }
             });
+        if let Some(id) = target {
+            self.error = None;
+            self.submit(Command::Navigate {
+                peer,
+                direction: HistoryDirection::Around(id),
+            });
+        }
     }
 
     pub(super) fn conversation(&mut self, ui: &mut egui::Ui) {
@@ -239,6 +329,7 @@ impl RustGram {
             .iter()
             .find(|dialog| dialog.peer.id == peer.id)
             .map(|dialog| dialog.title.as_str())
+            .or(self.external_title.as_deref())
             .unwrap_or("Диалог");
         let title = title.to_owned();
         egui::Panel::top("conversation_title").show(ui, |ui| {
@@ -282,15 +373,24 @@ impl RustGram {
             }
         });
         if self.message_search.is_some() {
-            self.search_view(ui);
+            self.search_view(ui, peer);
             return;
         }
         egui::Panel::bottom("composer").show(ui, |ui| {
             self.confirm_delete(ui, peer);
             self.composer(ui, peer);
         });
+        if self.historical
+            && ui
+                .add_enabled(self.pending == 0, egui::Button::new("К последним сообщениям"))
+                .clicked()
+        {
+            self.error = None;
+            self.submit(Command::History { peer, before: None });
+        }
         let mut read = None;
         let mut action = None;
+        let mut scrolled = false;
         let background = if ui.visuals().dark_mode {
             egui::Color32::from_rgb(14, 22, 33)
         } else {
@@ -300,10 +400,9 @@ impl RustGram {
             .rect_filled(ui.available_rect_before_wrap(), 0.0, background);
         egui::ScrollArea::vertical()
             .id_salt(("messages", peer.id))
-            .stick_to_bottom(true)
+            .stick_to_bottom(!self.historical && self.scroll_target.is_none())
             .show(ui, |ui| {
                 if self.older_available
-                    && self.messages.len() < 300
                     && !self.messages.is_empty()
                     && ui
                         .add_enabled(
@@ -319,11 +418,18 @@ impl RustGram {
                 }
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for message in &self.messages {
-                    let (visible, choice) = message_bubble(
-                        ui,
-                        message,
-                        self.pending == 0 && !self.edits.contains_key(&peer.id),
-                    );
+                    let rendered = ui.scope(|ui| {
+                        message_bubble(
+                            ui,
+                            message,
+                            self.pending == 0 && !self.edits.contains_key(&peer.id),
+                        )
+                    });
+                    if self.scroll_target == Some(message.id) {
+                        ui.scroll_to_rect(rendered.response.rect, Some(egui::Align::Center));
+                        scrolled = true;
+                    }
+                    let (visible, choice) = rendered.inner;
                     if visible {
                         read = Some(message.id);
                     }
@@ -331,10 +437,24 @@ impl RustGram {
                         action = Some((message.id, choice));
                     }
                 }
+                if self.newer_available
+                    && let Some(last) = self.messages.last()
+                    && ui
+                        .add_enabled(self.pending == 0, egui::Button::new("Загрузить следующие"))
+                        .clicked()
+                {
+                    self.submit(Command::Navigate {
+                        peer,
+                        direction: HistoryDirection::Newer(last.id),
+                    });
+                }
                 if self.messages.is_empty() && self.pending == 0 {
                     ui.label("Сообщений нет");
                 }
             });
+        if scrolled {
+            self.scroll_target = None;
+        }
         if let Some((id, choice)) = action
             && let Some(message) = self.messages.iter().find(|message| message.id == id)
         {
@@ -362,6 +482,7 @@ impl RustGram {
         let newest = self.messages.last().map(|message| message.id);
         if let Some(max_id) = read
             && self.pending == 0
+            && !self.historical
             && read == newest
             && ui.ctx().input(|input| input.focused)
             && self.read != read.map(|id| (peer.id, id))

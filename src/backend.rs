@@ -288,7 +288,7 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
     })
     .await
     .inspect(|dialogs| {
-        peers.clear();
+        // Keep references discovered through global search until the account closes.
         peers.extend(dialogs.iter().map(|dialog| (dialog.peer.id, dialog.peer)));
     })
 }
@@ -304,6 +304,24 @@ async fn history(client: &Client, peer: PeerRef, before: Option<i32>) -> Result<
             messages.push(message);
         }
         messages.reverse();
+        Ok::<_, grammers_client::InvocationError>(messages)
+    })
+    .await
+}
+
+async fn newer_history(client: &Client, peer: PeerRef, after: i32) -> Result<Vec<Message>> {
+    request(async {
+        let mut iterator = client
+            .iter_messages(peer)
+            .offset_id(after)
+            .reverse(true)
+            .limit(PAGE_SIZE);
+        let mut messages = Vec::new();
+        while let Some(message) = iterator.next().await? {
+            if message.id() > after && message.peer_id() == peer.id {
+                messages.push(message);
+            }
+        }
         Ok::<_, grammers_client::InvocationError>(messages)
     })
     .await
@@ -330,8 +348,41 @@ async fn execute(
             .emit(Event::Dialogs(dialogs(client, peers).await?))
             .await;
     }
+    if let Command::GlobalSearch { query } = command {
+        if query.trim().is_empty() || query.len() > 1024 {
+            bail!("Введите запрос длиной до 1024 байт.");
+        }
+        let hits = request(async {
+            let mut iterator = client.search_all_messages().query(&query).limit(PAGE_SIZE);
+            let mut hits = Vec::new();
+            while let Some(message) = iterator.next().await? {
+                let Some(peer) = message.peer_ref().await.map_err(anyhow::Error::from_boxed)?
+                else {
+                    continue;
+                };
+                if peer.id != message.peer_id() {
+                    continue;
+                }
+                let title = message
+                    .peer()
+                    .and_then(|peer| peer.name())
+                    .unwrap_or("Диалог")
+                    .to_owned();
+                hits.push(GlobalHit {
+                    peer,
+                    title,
+                    message: ChatMessage::from(&message),
+                });
+            }
+            Ok::<_, anyhow::Error>(hits)
+        })
+        .await?;
+        peers.extend(hits.iter().map(|hit| (hit.peer.id, hit.peer)));
+        return events.emit(Event::GlobalResults { query, hits }).await;
+    }
     let peer = match &command {
         Command::History { peer, .. }
+        | Command::Navigate { peer, .. }
         | Command::Send { peer, .. }
         | Command::SendFile { peer, .. }
         | Command::Download { peer, .. }
@@ -355,6 +406,34 @@ async fn execute(
                     peer: peer.id,
                     messages: messages.iter().map(ChatMessage::from).collect(),
                     older: before.is_some(),
+                })
+                .await?;
+        }
+        Command::Navigate { direction, .. } => {
+            let (messages, older, newer) = match direction {
+                HistoryDirection::Around(id) => {
+                    let target = message_in_peer(client, peer, id).await?;
+                    let mut before = history(client, peer, Some(id)).await?;
+                    let after = newer_history(client, peer, id).await?;
+                    let older = before.len() == PAGE_SIZE;
+                    let newer = after.len() == PAGE_SIZE;
+                    before.push(target);
+                    before.extend(after);
+                    (before, older, newer)
+                }
+                HistoryDirection::Newer(id) => {
+                    let after = newer_history(client, peer, id).await?;
+                    let newer = after.len() == PAGE_SIZE;
+                    (after, true, newer)
+                }
+            };
+            events
+                .emit(Event::HistoryWindow {
+                    peer: peer.id,
+                    direction,
+                    messages: messages.iter().map(ChatMessage::from).collect(),
+                    older,
+                    newer,
                 })
                 .await?;
         }

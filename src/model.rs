@@ -84,6 +84,20 @@ pub struct Dialog {
     pub pinned: bool,
 }
 
+pub const HISTORY_WINDOW: usize = 500;
+
+pub struct GlobalHit {
+    pub peer: PeerRef,
+    pub title: String,
+    pub message: ChatMessage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HistoryDirection {
+    Around(i32),
+    Newer(i32),
+}
+
 pub struct ChatMessage {
     pub id: i32,
     pub date: String,
@@ -192,6 +206,13 @@ pub enum Command {
         peer: PeerRef,
         before: Option<i32>,
     },
+    Navigate {
+        peer: PeerRef,
+        direction: HistoryDirection,
+    },
+    GlobalSearch {
+        query: String,
+    },
     Read {
         peer: PeerRef,
         max_id: i32,
@@ -245,6 +266,17 @@ pub enum Event {
         peer: PeerId,
         messages: Vec<ChatMessage>,
         older: bool,
+    },
+    HistoryWindow {
+        peer: PeerId,
+        direction: HistoryDirection,
+        messages: Vec<ChatMessage>,
+        older: bool,
+        newer: bool,
+    },
+    GlobalResults {
+        query: String,
+        hits: Vec<GlobalHit>,
     },
     SearchResults {
         peer: PeerId,

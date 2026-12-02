@@ -53,7 +53,13 @@ pub struct RustGram {
     message_search: Option<String>,
     search_results: Option<(String, Vec<ChatMessage>)>,
     selected: Option<PeerRef>,
+    external_title: Option<String>,
+    global_search: bool,
+    global_results: Option<(String, Vec<GlobalHit>)>,
     messages: Vec<ChatMessage>,
+    historical: bool,
+    newer_available: bool,
+    scroll_target: Option<i32>,
     drafts: HashMap<PeerId, String>,
     attachments: HashMap<PeerId, AttachmentDraft>,
     transfer_progress: Option<(usize, Option<usize>)>,
@@ -124,7 +130,13 @@ impl RustGram {
             message_search: None,
             search_results: None,
             selected: None,
+            external_title: None,
+            global_search: false,
+            global_results: None,
             messages: Vec::new(),
+            historical: false,
+            newer_available: false,
+            scroll_target: None,
             drafts: HashMap::new(),
             attachments: HashMap::new(),
             transfer_progress: None,
@@ -177,7 +189,7 @@ impl RustGram {
                     self.phone.zeroize();
                     self.code.zeroize();
                     self.password.zeroize();
-                    self.reload_history = self.selected.is_some();
+                    self.reload_history = self.selected.is_some() && !self.historical;
                 }
             }
             Event::QrCode { url, expires } => match qr::LoginCode::new(&url, expires) {
@@ -207,9 +219,11 @@ impl RustGram {
             Event::Error(error) => self.error = Some(error),
             Event::Dialogs(dialogs) => {
                 self.dialogs = dialogs;
-                if self.selected.is_some_and(|peer| {
-                    !self.dialogs.iter().any(|dialog| dialog.peer.id == peer.id)
-                }) {
+                if self.external_title.is_none()
+                    && self.selected.is_some_and(|peer| {
+                        !self.dialogs.iter().any(|dialog| dialog.peer.id == peer.id)
+                    })
+                {
                     self.selected = None;
                     self.messages.clear();
                     self.message_search = None;
@@ -224,6 +238,7 @@ impl RustGram {
             } if self.selected.is_some_and(|selected| selected.id == peer) => {
                 self.older_available = messages.len() == PAGE_SIZE;
                 if older {
+                    self.scroll_target = self.messages.first().map(|message| message.id);
                     messages.retain(|message| {
                         !self
                             .messages
@@ -231,8 +246,53 @@ impl RustGram {
                             .any(|existing| existing.id == message.id)
                     });
                     messages.append(&mut self.messages);
+                    if messages.len() > HISTORY_WINDOW {
+                        messages.truncate(HISTORY_WINDOW);
+                        self.newer_available = true;
+                    }
+                    self.historical = true;
+                } else {
+                    self.historical = false;
+                    self.newer_available = false;
+                    self.scroll_target = None;
                 }
                 self.messages = messages;
+            }
+            Event::HistoryWindow {
+                peer,
+                direction,
+                mut messages,
+                older,
+                newer,
+            } if self.selected.is_some_and(|selected| selected.id == peer) => {
+                match direction {
+                    HistoryDirection::Around(id) => {
+                        self.messages = messages;
+                        self.older_available = older;
+                        self.scroll_target = Some(id);
+                        self.message_search = None;
+                        self.search_results = None;
+                    }
+                    HistoryDirection::Newer(_) => {
+                        self.scroll_target = messages.first().map(|message| message.id);
+                        messages.retain(|message| {
+                            !self.messages.iter().any(|existing| existing.id == message.id)
+                        });
+                        self.messages.append(&mut messages);
+                        let excess = self.messages.len().saturating_sub(HISTORY_WINDOW);
+                        if excess > 0 {
+                            self.messages.drain(..excess);
+                            self.older_available = true;
+                        }
+                    }
+                }
+                self.historical = true;
+                self.newer_available = newer;
+            }
+            Event::GlobalResults { query, hits }
+                if self.global_search && self.dialog_search.trim() == query =>
+            {
+                self.global_results = Some((query, hits));
             }
             Event::SearchResults {
                 peer,
@@ -282,8 +342,14 @@ impl RustGram {
                 self.dialog_search.clear();
                 self.message_search = None;
                 self.search_results = None;
+                self.global_results = None;
+                self.global_search = false;
                 self.messages.clear();
                 self.selected = None;
+                self.external_title = None;
+                self.historical = false;
+                self.newer_available = false;
+                self.scroll_target = None;
                 for draft in self.drafts.values_mut() {
                     draft.zeroize();
                 }
@@ -341,12 +407,14 @@ impl RustGram {
         if self.pending == 0 && self.stage == Stage::Ready {
             if self.reload_history {
                 self.reload_history = false;
-                if let Some(peer) = self.selected {
+                if !self.historical
+                    && let Some(peer) = self.selected
+                {
                     self.submit(Command::History { peer, before: None });
                 }
             } else if self.dirty {
                 self.dirty = false;
-                self.reload_history = self.selected.is_some();
+                self.reload_history = self.selected.is_some() && !self.historical;
                 self.submit(Command::RefreshDialogs);
             }
         }
@@ -557,6 +625,42 @@ mod tests {
         app.apply_event(Event::Sent { peer: peer.id });
         assert!(app.attachments.is_empty());
         assert!(app.drafts[&peer.id].is_empty());
+    }
+
+    #[test]
+    fn navigation_window_is_bounded_and_stays_separate_from_latest() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.messages = (101..=600).map(test_message).collect();
+        app.apply_event(Event::History {
+            peer: peer.id,
+            messages: (1..=100).map(test_message).collect(),
+            older: true,
+        });
+        assert_eq!(app.messages.len(), HISTORY_WINDOW);
+        assert_eq!(app.messages.last().unwrap().id, 500);
+        assert!(app.historical && app.newer_available);
+        app.apply_event(Event::HistoryWindow {
+            peer: peer.id,
+            direction: HistoryDirection::Newer(500),
+            messages: (501..=600).map(test_message).collect(),
+            older: true,
+            newer: false,
+        });
+        assert_eq!(app.messages.len(), HISTORY_WINDOW);
+        assert_eq!(app.messages[0].id, 101);
+        assert!(app.historical && !app.newer_available);
+        app.apply_event(Event::HistoryWindow {
+            peer: peer.id,
+            direction: HistoryDirection::Around(17),
+            messages: (1..=30).map(test_message).collect(),
+            older: false,
+            newer: true,
+        });
+        assert_eq!(app.scroll_target, Some(17));
+        assert_eq!(app.messages[0].id, 1);
     }
 
     #[test]
