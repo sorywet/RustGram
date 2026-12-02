@@ -51,16 +51,42 @@ Telegram Desktop изучены как референс; полный перен
 Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-cargo run --release --locked
+sudo apt install build-essential pkg-config libx11-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libdbus-1-dev
+bash install-linux.sh
 ```
 
 Arch/CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel pkgconf libx11 libxi libxkbcommon wayland mesa
-cargo run --release --locked
+sudo pacman -S --needed base-devel pkgconf libx11 libxi libxkbcommon wayland mesa dbus
+bash install-linux.sh
 ```
+
+Установщик запускается от обычного пользователя, собирает release с `Cargo.lock`
+и копирует бинарник в `~/.local/bin/rustgram`, ярлык в
+`$XDG_DATA_HOME/applications/rustgram.desktop` (по умолчанию
+`~/.local/share/applications`), а собственную SVG-иконку в тему hicolor.
+Откройте `rofi -show drun` и найдите **RustGram**, либо запустите
+`~/.local/bin/rustgram`. Повторный запуск установщика обновляет приложение,
+не затрагивая данные аккаунта. Для запуска из исходников без установки
+по-прежнему можно использовать `cargo +stable run --release --locked`.
+
+В [GitHub Actions](https://github.com/sorywet/RustGram/actions) успешная Linux
+проверка нового workflow сохраняет артефакт `rustgram-linux-x86_64`.
+Скачайте ZIP артефакта, извлеките архив tar.gz, затем выполните:
+
+```sh
+tar -xzf rustgram-linux-x86_64.tar.gz
+cd rustgram-linux
+bash install-linux.sh
+rofi -show drun
+```
+
+Архив содержит бинарник для x86_64 Linux (собран на Ubuntu), лицензии и
+идентификатор исходной ревизии в BUILD-INFO.txt. На других системах или при
+несовместимости glibc соберите из исходников. CI проверяет отсутствие
+потерянных динамических библиотек и открытие окна через Rofi в Xvfb;
+это не проверка Wayland и не тест реального входа в аккаунт.
 
 Вход устроен через номер телефона или QR-код. Поддерживаются код и облачный
 пароль 2FA. Используйте существующий аккаунт; код может прийти в официальный
