@@ -104,6 +104,7 @@ pub struct Dialog {
     pub preview: String,
     pub date: String,
     pub unread: i32,
+    pub read_inbox_max_id: i32,
     pub pinned: bool,
     pub archived: bool,
     pub muted: bool,
@@ -361,6 +362,50 @@ impl From<&Message> for ChatMessage {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BrowseKind {
+    Pinned,
+    PhotoVideo,
+    Documents,
+    Voice,
+    Music,
+    Gif,
+}
+
+impl BrowseKind {
+    pub const ALL: [Self; 6] = [
+        Self::Pinned,
+        Self::PhotoVideo,
+        Self::Documents,
+        Self::Voice,
+        Self::Music,
+        Self::Gif,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pinned => "Закреплённые",
+            Self::PhotoVideo => "Фото и видео",
+            Self::Documents => "Файлы",
+            Self::Voice => "Голосовые",
+            Self::Music => "Музыка",
+            Self::Gif => "GIF",
+        }
+    }
+
+    pub fn filter(self) -> tl::enums::MessagesFilter {
+        use tl::types::*;
+        match self {
+            Self::Pinned => InputMessagesFilterPinned {}.into(),
+            Self::PhotoVideo => InputMessagesFilterPhotoVideo {}.into(),
+            Self::Documents => InputMessagesFilterDocument {}.into(),
+            Self::Voice => InputMessagesFilterVoice {}.into(),
+            Self::Music => InputMessagesFilterMusic {}.into(),
+            Self::Gif => InputMessagesFilterGif {}.into(),
+        }
+    }
+}
+
 pub enum Command {
     Connect(Credentials),
     Resume(Credentials, PeerId),
@@ -395,6 +440,11 @@ pub enum Command {
     Search {
         peer: PeerRef,
         query: String,
+    },
+    Browse {
+        peer: PeerRef,
+        kind: BrowseKind,
+        before: Option<i32>,
     },
     Typing(PeerRef),
     Send {
@@ -485,6 +535,13 @@ pub enum Event {
         query: String,
         hits: Vec<GlobalHit>,
     },
+    BrowseResults {
+        peer: PeerId,
+        kind: BrowseKind,
+        before: Option<i32>,
+        messages: Vec<ChatMessage>,
+    },
+    IncomingAttention(PeerId),
     SearchResults {
         peer: PeerId,
         query: String,

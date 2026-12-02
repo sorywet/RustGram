@@ -22,6 +22,14 @@ struct AttachmentDraft {
     photo: bool,
 }
 
+struct BrowseState {
+    peer: PeerId,
+    kind: BrowseKind,
+    messages: Vec<ChatMessage>,
+    loaded: bool,
+    more: bool,
+}
+
 struct FolderEditor {
     edit: FolderEdit,
     query: String,
@@ -73,6 +81,10 @@ pub struct RustGram {
     dialog_search: String,
     message_search: Option<String>,
     search_results: Option<(String, Vec<ChatMessage>)>,
+    browse: Option<BrowseState>,
+    resume_anchor: Option<(PeerId, i32)>,
+    attention_enabled: bool,
+    last_attention: Option<Instant>,
     selected: Option<PeerRef>,
     external_title: Option<String>,
     external_writable: bool,
@@ -167,6 +179,10 @@ impl RustGram {
             dialog_search: String::new(),
             message_search: None,
             search_results: None,
+            browse: None,
+            resume_anchor: None,
+            attention_enabled: true,
+            last_attention: None,
             selected: None,
             external_title: None,
             external_writable: false,
@@ -276,7 +292,12 @@ impl RustGram {
                     self.phone.zeroize();
                     self.code.zeroize();
                     self.password.zeroize();
-                    self.reload_history = self.selected.is_some() && !self.historical;
+                    self.resume_anchor = self.selected.filter(|_| self.historical).and_then(|peer| {
+                        self.messages.get(self.messages.len() / 2).map(|message| (peer.id, message.id))
+                    });
+                    self.messages.clear();
+                    self.browse = None;
+                    self.reload_history = self.selected.is_some();
                 }
             }
             Event::QrCode { url, expires } => match qr::LoginCode::new(&url, expires) {
@@ -355,8 +376,25 @@ impl RustGram {
                     self.read = None;
                 }
             }
+            Event::IncomingAttention(peer) => {
+                if self.attention_enabled
+                    && self.stage == Stage::Ready
+                    && !self.preview_context.input(|input| input.focused)
+                    && self.dialogs.iter().any(|dialog| dialog.peer.id == peer && !dialog.muted && !dialog.self_chat)
+                    && self.last_attention.is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+                {
+                    self.preview_context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                    self.last_attention = Some(Instant::now());
+                }
+            }
             Event::Dialogs(dialogs) => {
                 self.dialogs = dialogs;
+                let unread: i64 = self.dialogs.iter().filter(|dialog| !dialog.muted)
+                    .map(|dialog| i64::from(dialog.unread.max(0).max(i32::from(dialog.unread_mark))))
+                    .sum();
+                self.preview_context.send_viewport_cmd(egui::ViewportCommand::Title(
+                    if unread == 0 { "RustGram".into() } else { format!("RustGram ({unread})") }
+                ));
                 if self.external_title.is_none()
                     && self.selected.is_some_and(|peer| {
                         !self.dialogs.iter().any(|dialog| dialog.peer.id == peer.id)
@@ -435,6 +473,25 @@ impl RustGram {
             {
                 self.global_results = Some((query, hits));
             }
+            Event::BrowseResults { peer, kind, before, mut messages } => {
+                if let Some(browse) = &mut self.browse
+                    && browse.peer == peer && browse.kind == kind
+                    && (before.is_none() || browse.messages.last().map(|message| message.id) == before)
+                {
+                    browse.more = messages.len() == PAGE_SIZE;
+                    if before.is_none() {
+                        browse.messages.clear();
+                    }
+                    messages.retain(|message| !browse.messages.iter().any(|old| old.id == message.id));
+                    browse.messages.append(&mut messages);
+                    browse.loaded = true;
+                    // Retain a bounded list; the next page can still be fetched from the last ID.
+                    let excess = browse.messages.len().saturating_sub(HISTORY_WINDOW);
+                    if excess > 0 {
+                        browse.messages.drain(..excess);
+                    }
+                }
+            }
             Event::SearchResults {
                 peer,
                 query,
@@ -495,6 +552,12 @@ impl RustGram {
             } => {
                 self.dialogs_dirty = true;
                 self.global_results = None;
+                if let Some(browse) = &mut self.browse
+                    && browse.peer == peer
+                {
+                    browse.loaded = false;
+                    browse.messages.clear();
+                }
                 if self.selected.is_some_and(|selected| selected.id == peer) {
                     self.search_results = None;
                     self.previews.remove(&(peer, message.id));
@@ -544,6 +607,11 @@ impl RustGram {
                     self.dirty |= !self.historical;
                 }
                 self.global_results = None;
+                if let Some(browse) = &mut self.browse
+                    && matches_peer(browse.peer)
+                {
+                    browse.messages.retain(|message| !ids.contains(&message.id));
+                }
                 self.dialogs_dirty = true;
             }
             Event::ReadResult {
@@ -565,11 +633,19 @@ impl RustGram {
                 }
             }
             Event::Changed => {
+                if let Some(browse) = &mut self.browse {
+                    browse.loaded = false;
+                    browse.messages.clear();
+                }
                 self.previews.clear();
                 self.dirty = true;
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.browse = None;
+                self.resume_anchor = None;
+                self.last_attention = None;
+                self.preview_context.send_viewport_cmd(egui::ViewportCommand::Title("RustGram".into()));
                 self.account_identity = None;
                 self.reconnect_attempt = 0;
                 self.reconnect_at = None;
@@ -686,10 +762,19 @@ impl RustGram {
         if self.pending == 0 && self.stage == Stage::Ready {
             if self.reload_history {
                 self.reload_history = false;
-                if !self.historical
-                    && let Some(peer) = self.selected
-                {
-                    self.submit(Command::History { peer, before: None });
+                if let Some(peer) = self.selected {
+                    if let Some((id, anchor)) = self.resume_anchor.take()
+                        && id == peer.id
+                    {
+                        self.submit(Command::Navigate {
+                            peer,
+                            direction: HistoryDirection::Around(anchor),
+                        });
+                    } else if !self.historical {
+                        self.submit(Command::History { peer, before: None });
+                    } else if self.messages.is_empty() {
+                        self.submit(Command::History { peer, before: None });
+                    }
                 }
             } else if self.dirty || self.dialogs_dirty {
                 self.reload_history = self.dirty && self.selected.is_some() && !self.historical;
@@ -707,6 +792,13 @@ impl eframe::App for RustGram {
         if self.stage == Stage::Ready {
             egui::Panel::top("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    ui.menu_button("☰", |ui| {
+                        if ui.button("Прокси").clicked() {
+                            self.open_proxy_settings();
+                            ui.close();
+                        }
+                        ui.checkbox(&mut self.attention_enabled, "Сигнал в панели задач");
+                    });
                     ui.strong("RustGram");
                     if ui.button("Прокси").clicked() {
                         self.open_proxy_settings();
@@ -887,6 +979,43 @@ mod tests {
         assert_eq!(app.pending, 1);
         assert!(app.submit(Command::Typing(peer)));
         assert_eq!(app.pending, 1);
+    }
+
+    #[test]
+    fn media_browser_rejects_stale_pages_and_keeps_history() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.messages = vec![test_message(12)];
+        app.browse = Some(BrowseState {
+            peer: peer.id,
+            kind: BrowseKind::Pinned,
+            messages: Vec::new(),
+            loaded: false,
+            more: false,
+        });
+        app.apply_event(Event::BrowseResults {
+            peer: peer.id,
+            kind: BrowseKind::Gif,
+            before: None,
+            messages: vec![test_message(9)],
+        });
+        assert!(!app.browse.as_ref().unwrap().loaded);
+        app.apply_event(Event::BrowseResults {
+            peer: peer.id,
+            kind: BrowseKind::Pinned,
+            before: None,
+            messages: vec![test_message(10)],
+        });
+        app.apply_event(Event::BrowseResults {
+            peer: peer.id,
+            kind: BrowseKind::Pinned,
+            before: Some(11),
+            messages: vec![test_message(8)],
+        });
+        assert_eq!(app.browse.as_ref().unwrap().messages.len(), 1);
+        assert_eq!(app.messages[0].id, 12);
     }
 
     #[test]

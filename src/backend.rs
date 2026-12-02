@@ -315,6 +315,13 @@ async fn account(
                             if let Some(reference) = message.peer_ref().await.map_err(anyhow::Error::from_boxed)? {
                                 peers.insert(peer, reference);
                             }
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default().as_secs() as i64;
+                            let age = now.saturating_sub(message.date().as_second());
+                            if !message.outgoing() && (0..=30).contains(&age) {
+                                events.emit(Event::IncomingAttention(peer)).await?;
+                            }
                             events.emit(Event::MessageUpdated {
                                 peer,
                                 message: ChatMessage::from(&*message),
@@ -426,6 +433,7 @@ async fn dialogs(
                 preview,
                 date,
                 unread: raw.unread_count,
+                read_inbox_max_id: raw.read_inbox_max_id,
                 pinned: raw.pinned,
                 archived: raw.folder_id == Some(1),
                 muted,
@@ -601,6 +609,7 @@ async fn execute(
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
         | Command::Search { peer, .. }
+        | Command::Browse { peer, .. }
         | Command::Typing(peer) => *peers
             .get(&peer.id)
             .context("Диалог недоступен. Обновите список диалогов.")?,
@@ -657,6 +666,27 @@ async fn execute(
                 })
                 .await?;
             events.emit(Event::DialogsChanged).await?;
+        }
+        Command::Browse { kind, before, .. } => {
+            let messages = request(async {
+                let mut iterator = client.search_messages(peer).filter(kind.filter()).limit(PAGE_SIZE);
+                if let Some(before) = before {
+                    iterator = iterator.offset_id(before);
+                }
+                let mut messages = Vec::new();
+                while let Some(message) = iterator.next().await? {
+                    if message.peer_id() == peer.id && before.is_none_or(|id| message.id() < id) {
+                        messages.push(ChatMessage::from(&message));
+                    }
+                }
+                Ok::<_, grammers_client::InvocationError>(messages)
+            }).await?;
+            events.emit(Event::BrowseResults {
+                peer: peer.id,
+                kind,
+                before,
+                messages,
+            }).await?;
         }
         Command::Search { query, .. } => {
             if query.trim().is_empty() || query.len() > 1024 {
