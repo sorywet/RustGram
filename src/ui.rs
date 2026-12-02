@@ -201,7 +201,8 @@ impl RustGram {
     fn schedule_reconnect(&mut self) {
         const DELAYS: [u64; 5] = [5, 10, 20, 40, 60];
         self.reconnect_at = if self.account_identity.is_some() {
-            DELAYS.get(self.reconnect_attempt)
+            DELAYS
+                .get(self.reconnect_attempt)
                 .map(|seconds| Instant::now() + Duration::from_secs(*seconds))
         } else {
             None
@@ -220,7 +221,10 @@ impl RustGram {
 
     fn submit(&mut self, command: Command) -> bool {
         let background = matches!(command, Command::Typing(_) | Command::Read { .. });
-        if matches!(command, Command::Connect(_) | Command::Resume(..) | Command::Reconnect) {
+        if matches!(
+            command,
+            Command::Connect(_) | Command::Resume(..) | Command::Reconnect
+        ) {
             self.connection_check = None;
             self.reconnect_at = None;
         }
@@ -252,7 +256,8 @@ impl RustGram {
             Event::SessionExpired => {
                 self.apply_event(Event::LoggedOut);
                 self.intro = false;
-                self.error = Some("Сессия недействительна или аккаунт изменился. Войдите заново.".into());
+                self.error =
+                    Some("Сессия недействительна или аккаунт изменился. Войдите заново.".into());
             }
             Event::Stage(stage) => {
                 self.stage = stage;
@@ -664,7 +669,8 @@ impl RustGram {
             self.backend = Backend::spawn(context.clone());
             self.schedule_reconnect();
         }
-        if self.pending == 0 && self.stage == Stage::Setup
+        if self.pending == 0
+            && self.stage == Stage::Setup
             && let Some(at) = self.reconnect_at
         {
             if Instant::now() >= at {
@@ -779,7 +785,9 @@ impl eframe::App for RustGram {
                             if ui.button("Прокси").clicked() {
                                 self.open_proxy_settings();
                             }
-                            if self.reconnect_at.is_some() && ui.button("Остановить повторы").clicked() {
+                            if self.reconnect_at.is_some()
+                                && ui.button("Остановить повторы").clicked()
+                            {
                                 self.reconnect_at = None;
                             }
                         }
