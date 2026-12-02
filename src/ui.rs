@@ -749,7 +749,8 @@ impl RustGram {
                             self.older_available = true;
                         }
                     } else if self.historical {
-                        self.notice = Some("Сообщение отправлено. Откройте последние сообщения.".into());
+                        self.notice =
+                            Some("Сообщение отправлено. Откройте последние сообщения.".into());
                     }
                 }
             }
@@ -1076,9 +1077,7 @@ impl RustGram {
                             peer,
                             direction: HistoryDirection::Around(anchor),
                         });
-                    } else if !self.history_verified
-                        || !self.historical
-                        || self.messages.is_empty()
+                    } else if !self.history_verified || !self.historical || self.messages.is_empty()
                     {
                         self.submit(Command::History { peer, before: None });
                     }

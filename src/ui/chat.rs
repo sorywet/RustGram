@@ -141,7 +141,9 @@ impl RustGram {
                     self.dialogs
                         .iter()
                         .find(|dialog| dialog.peer.id == target.peer.id)
-                        .map_or("Загрузка истории…", |dialog| dialog.title.as_str()),
+                        .map_or("Загрузка истории…", |dialog| {
+                            dialog.title.as_str()
+                        }),
                 );
             });
         }
@@ -162,7 +164,9 @@ impl RustGram {
                         .map(String::as_str)
                         .filter(|text| !text.trim().is_empty());
                     let response = ui
-                        .add_enabled_ui(self.pending == 0, |ui| dialog_row(ui, dialog, active, draft))
+                        .add_enabled_ui(self.pending == 0, |ui| {
+                            dialog_row(ui, dialog, active, draft)
+                        })
                         .inner;
                     response.context_menu(|ui| {
                         if self.pending == 0 {
@@ -788,7 +792,9 @@ impl RustGram {
                 ));
                 if ui
                     .add_enabled(
-                        self.pending == 0 && self.history_verified && !self.selected_messages.is_empty(),
+                        self.pending == 0
+                            && self.history_verified
+                            && !self.selected_messages.is_empty(),
                         egui::Button::new("Переслать выбранные"),
                     )
                     .clicked()
@@ -825,7 +831,8 @@ impl RustGram {
                     ui.label("Обновление истории…");
                 } else {
                     ui.label("История не обновлена.");
-                    if ui.button("Загрузить последние сообщения").clicked() {
+                    if ui.button("Загрузить последние сообщения").clicked()
+                    {
                         self.error = None;
                         self.submit(Command::History { peer, before: None });
                     }
