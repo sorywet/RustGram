@@ -97,30 +97,52 @@ impl RustGram {
                 ui.add_enabled_ui(!overridden && self.pending == 0, |ui| {
                     let profiles = &mut editor.profiles;
                     ui.checkbox(&mut profiles.enabled, "Использовать прокси");
-                    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                        for (index, config) in profiles.profiles.iter().enumerate() {
-                            let label = format!(
-                                "{}: {}",
-                                config.kind.label(),
-                                config.address().unwrap_or_else(|_| "Новый прокси".into())
-                            );
-                            ui.selectable_value(&mut profiles.selected, Some(index), label);
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            for (index, config) in profiles.profiles.iter().enumerate() {
+                                let label = format!(
+                                    "{}: {}",
+                                    config.kind.label(),
+                                    config.address().unwrap_or_else(|_| "Новый прокси".into())
+                                );
+                                ui.selectable_value(&mut profiles.selected, Some(index), label);
+                            }
+                        });
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(profiles.profiles.len() < crate::settings::MAX_PROFILES, egui::Button::new("Добавить")).clicked() {
+                        if ui
+                            .add_enabled(
+                                profiles.profiles.len() < crate::settings::MAX_PROFILES,
+                                egui::Button::new("Добавить"),
+                            )
+                            .clicked()
+                        {
                             profiles.selected = Some(profiles.profiles.len());
-                            profiles.profiles.push(crate::settings::ProxyConfig::default());
+                            profiles
+                                .profiles
+                                .push(crate::settings::ProxyConfig::default());
                         }
-                        if ui.add_enabled(profiles.selected.is_some(), egui::Button::new("Удалить")).clicked()
+                        if ui
+                            .add_enabled(profiles.selected.is_some(), egui::Button::new("Удалить"))
+                            .clicked()
                             && let Some(index) = profiles.selected.take()
                         {
                             profiles.profiles.remove(index);
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut *editor.link).password(true).hint_text("Ссылка прокси"));
-                        if ui.add_enabled(profiles.profiles.len() < crate::settings::MAX_PROFILES, egui::Button::new("Импорт")).clicked() {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut *editor.link)
+                                .password(true)
+                                .hint_text("Ссылка прокси"),
+                        );
+                        if ui
+                            .add_enabled(
+                                profiles.profiles.len() < crate::settings::MAX_PROFILES,
+                                egui::Button::new("Импорт"),
+                            )
+                            .clicked()
+                        {
                             match crate::settings::ProxyConfig::from_link(&editor.link) {
                                 Ok(config) => {
                                     profiles.selected = Some(profiles.profiles.len());
@@ -132,7 +154,10 @@ impl RustGram {
                             }
                         }
                     });
-                    if let Some(config) = profiles.selected.and_then(|index| profiles.profiles.get_mut(index)) {
+                    if let Some(config) = profiles
+                        .selected
+                        .and_then(|index| profiles.profiles.get_mut(index))
+                    {
                         ui.horizontal(|ui| {
                             ui.selectable_value(
                                 &mut config.kind,
@@ -159,7 +184,11 @@ impl RustGram {
                             .labelled_by(label.id);
                     }
                     ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
-                    if profiles.selected.and_then(|index| profiles.profiles.get(index)).is_some_and(|config| config.kind == crate::settings::ProxyKind::Http) {
+                    if profiles
+                        .selected
+                        .and_then(|index| profiles.profiles.get(index))
+                        .is_some_and(|config| config.kind == crate::settings::ProxyKind::Http)
+                    {
                         ui.weak(
                             "HTTP CONNECT без TLS: данные авторизации прокси передаются открыто.",
                         );

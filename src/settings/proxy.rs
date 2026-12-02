@@ -135,7 +135,8 @@ impl ProxyConfig {
         if value.starts_with("socks5://") || value.starts_with("http://") {
             return Self::from_url(value);
         }
-        let link = url::Url::parse(value).map_err(|_| anyhow::anyhow!("Неверная ссылка прокси."))?;
+        let link =
+            url::Url::parse(value).map_err(|_| anyhow::anyhow!("Неверная ссылка прокси."))?;
         let supported = matches!(
             (link.scheme(), link.host_str(), link.path()),
             ("tg", Some("socks"), "") | ("https", Some("t.me"), "/socks")
@@ -186,7 +187,9 @@ pub struct ProxyProfiles {
 impl ProxyProfiles {
     fn validate(&self) -> Result<()> {
         if self.profiles.len() > MAX_PROFILES
-            || self.selected.is_some_and(|index| index >= self.profiles.len())
+            || self
+                .selected
+                .is_some_and(|index| index >= self.profiles.len())
             || (self.enabled && self.selected.is_none())
         {
             bail!("Выберите действительный профиль прокси.");
@@ -344,7 +347,9 @@ fn save_proxy_at(root: &Path, profiles: &ProxyProfiles) -> Result<()> {
         writeln!(
             file,
             "{}",
-            profiles.selected.map_or_else(|| "-".into(), |index| index.to_string())
+            profiles
+                .selected
+                .map_or_else(|| "-".into(), |index| index.to_string())
         )?;
         for url in &urls {
             file.write_all(url.as_bytes())?;
@@ -394,10 +399,8 @@ mod tests {
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
         assert!(!load_proxy_at(&root).unwrap().enabled);
-        let mut profiles = parse_profiles(
-            "RustGram proxy v1\n1\nsocks5://user:pass@127.0.0.1:1080\n",
-        )
-        .unwrap();
+        let mut profiles =
+            parse_profiles("RustGram proxy v1\n1\nsocks5://user:pass@127.0.0.1:1080\n").unwrap();
         profiles.profiles.push(
             ProxyConfig::from_link("https://t.me/socks?server=example.org&port=1080&user=a&pass=b")
                 .unwrap(),
@@ -416,7 +419,10 @@ mod tests {
         assert!(!load_proxy_at(&root).unwrap().enabled);
         #[cfg(unix)]
         {
-            assert_eq!(fs::metadata(root.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(root.join(FILE)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
             fs::set_permissions(root.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
             assert!(load_proxy_at(&root).is_err());
             use std::os::unix::fs::symlink;
@@ -434,10 +440,9 @@ mod tests {
 
     #[test]
     fn telegram_links_are_strict_and_do_not_disclose_credentials() {
-        let config = ProxyConfig::from_link(
-            "tg://socks?server=%3A%3A1&port=1080&user=user&pass=secret",
-        )
-        .unwrap();
+        let config =
+            ProxyConfig::from_link("tg://socks?server=%3A%3A1&port=1080&user=user&pass=secret")
+                .unwrap();
         assert_eq!(config.address().unwrap(), "[::1]:1080");
         for invalid in [
             "https://t.me.evil.org/socks?server=localhost&port=1080",
