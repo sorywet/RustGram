@@ -13,6 +13,7 @@ pub const MAX_PROFILES: usize = 32;
 pub enum ProxyKind {
     Socks5,
     Http,
+    Https,
 }
 
 impl ProxyKind {
@@ -20,6 +21,7 @@ impl ProxyKind {
         match self {
             Self::Socks5 => "SOCKS5",
             Self::Http => "HTTP CONNECT",
+            Self::Https => "HTTPS CONNECT",
         }
     }
 
@@ -27,6 +29,7 @@ impl ProxyKind {
         match self {
             Self::Socks5 => "socks5",
             Self::Http => "http",
+            Self::Https => "https",
         }
     }
 }
@@ -99,8 +102,10 @@ impl ProxyConfig {
             (ProxyKind::Socks5, authority)
         } else if let Some(authority) = value.strip_prefix("http://") {
             (ProxyKind::Http, authority)
+        } else if let Some(authority) = value.strip_prefix("https://") {
+            (ProxyKind::Https, authority)
         } else {
-            bail!("Поддерживаются SOCKS5 и HTTP CONNECT.");
+            bail!("Поддерживаются SOCKS5, HTTP CONNECT и HTTPS CONNECT.");
         };
         let (credentials, address) = authority
             .rsplit_once('@')
@@ -133,6 +138,10 @@ impl ProxyConfig {
     pub fn from_link(value: &str) -> Result<Self> {
         let value = value.trim();
         if value.starts_with("socks5://") || value.starts_with("http://") {
+            return Self::from_url(value);
+        }
+        // Telegram's HTTPS share links are distinct from HTTPS proxy addresses.
+        if value.starts_with("https://") && !value.starts_with("https://t.me/socks?") {
             return Self::from_url(value);
         }
         let link =
@@ -371,13 +380,14 @@ mod tests {
             "socks5://proxy.example.org:1080",
             "socks5://user:pass@127.0.0.1:1080",
             "http://user:pass@proxy.example.org:3128",
+            "https://user:pass@proxy.example.org:443",
         ] {
             let config = ProxyConfig::from_url(valid).unwrap();
             assert_eq!(config.endpoint().unwrap().as_str(), valid);
         }
         for invalid in [
             "",
-            "https://127.0.0.1:1080",
+            "ftp://127.0.0.1:1080",
             "mtproxy://127.0.0.1:1080",
             "socks5://127.0.0.1:0",
             "socks5://127.0.0.1:65536",

@@ -38,3 +38,5 @@ Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/ope
 уведомлений для бинарного релиза.
 
 - `image` (MIT OR Apache-2.0) и `zune-jpeg`: декодирование JPEG для просмотра фотографий.
+
+- `tokio-rustls`, `rustls` и `webpki-roots`: TLS-транспорт HTTPS CONNECT и проверка сертификатов (лицензии MIT/Apache-2.0/ISC согласно метаданным соответствующих crates).
