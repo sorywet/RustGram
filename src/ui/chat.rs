@@ -105,7 +105,11 @@ impl RustGram {
             let shortcut = response.has_focus()
                 && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
-                let label = if editing { "Сохранить" } else { "Отправить" };
+                let label = if editing {
+                    "Сохранить"
+                } else {
+                    "Отправить"
+                };
                 send = ui
                     .add_enabled(validate_message(draft).is_ok(), egui::Button::new(label))
                     .clicked()

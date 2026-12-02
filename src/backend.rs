@@ -101,6 +101,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
         let event = match account(credentials, &mut commands, events).await {
             Ok(AccountEnd::SignedOut) => Event::LoggedOut,
             Ok(AccountEnd::Cancelled) => Event::LoginCancelled,
+            Ok(AccountEnd::Reconnect) => Event::Reconnect,
             Ok(AccountEnd::Closed) => break,
             Err(error) => {
                 if events.error(error).await.is_err() {
@@ -118,6 +119,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
 enum AccountEnd {
     SignedOut,
     Cancelled,
+    Reconnect,
     Closed,
 }
 
@@ -138,7 +140,7 @@ async fn account(
         ConnectionParams {
             app_version: format!("RustGram {}", env!("CARGO_PKG_VERSION")),
             retry_policy: Box::new(NoRetries),
-            proxy_url: proxy_url(std::env::var("RUSTGRAM_PROXY").ok().as_deref())?,
+            proxy_url: crate::settings::effective_proxy()?,
             ..Default::default()
         },
     );
@@ -149,6 +151,7 @@ async fn account(
         match auth::authenticate(&client, &credentials, &session, &mut updates, &mut buffered, commands, events).await? {
             auth::Outcome::Authorized => {},
             auth::Outcome::Cancelled => return Ok(AccountEnd::Cancelled),
+            auth::Outcome::Reconnect => return Ok(AccountEnd::Reconnect),
             auth::Outcome::Closed => return Ok(AccountEnd::Closed),
         }
         drop(credentials);
@@ -173,10 +176,15 @@ async fn account(
         }).await?;
         let mut newest = None;
         let mut signed_out = false;
+        let mut reconnect = false;
         loop {
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break; };
+                    if matches!(command, Command::Reconnect) {
+                        reconnect = true;
+                        break;
+                    }
                     let background = matches!(command, Command::Typing(_) | Command::Read { .. });
                     if matches!(command, Command::Logout) {
                         match request(client.sign_out()).await {
@@ -201,7 +209,13 @@ async fn account(
         if !signed_out {
             request(async { stream.sync_update_state().await.map_err(anyhow::Error::from_boxed) }).await?;
         }
-        Ok(if signed_out { AccountEnd::SignedOut } else { AccountEnd::Closed })
+        Ok(if signed_out {
+            AccountEnd::SignedOut
+        } else if reconnect {
+            AccountEnd::Reconnect
+        } else {
+            AccountEnd::Closed
+        })
     }.await;
     handle.quit();
     // A TCP connect inside grammers can outlive the request timeout.
@@ -330,7 +344,9 @@ async fn execute(
             }
             if target.text() != text {
                 if target.text() != original {
-                    bail!("Сообщение уже изменилось. Отмените редактирование и откройте его заново.");
+                    bail!(
+                        "Сообщение уже изменилось. Отмените редактирование и откройте его заново."
+                    );
                 }
                 request(client.edit_message(peer, id, text))
                     .await
@@ -399,43 +415,5 @@ mod tests {
                 .unwrap(),
             42
         );
-    }
-}
-
-// Numeric addresses avoid an additional DNS connection; credentials are deliberately unsupported.
-fn proxy_url(value: Option<&str>) -> Result<Option<String>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let address = value
-        .strip_prefix("socks5://")
-        .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
-        .filter(|address| address.port() != 0)
-        .context("RUSTGRAM_PROXY: укажите socks5://IP:порт без логина и пароля.")?;
-    Ok(Some(format!("socks5://{address}")))
-}
-
-#[cfg(test)]
-mod proxy_tests {
-    use super::*;
-
-    #[test]
-    fn proxy_is_explicit_numeric_and_does_not_expose_invalid_input() {
-        assert_eq!(proxy_url(None).unwrap(), None);
-        assert_eq!(
-            proxy_url(Some("socks5://127.0.0.1:1337")).unwrap().unwrap(),
-            "socks5://127.0.0.1:1337"
-        );
-        assert!(proxy_url(Some("socks5://[::1]:1337")).is_ok());
-        for value in [
-            "",
-            "http://127.0.0.1:1",
-            "socks5://example.org:1",
-            "socks5://127.0.0.1:0",
-            "socks5://secret@127.0.0.1:1",
-        ] {
-            let error = proxy_url(Some(value)).unwrap_err().to_string();
-            assert!(!error.contains("secret"));
-        }
     }
 }

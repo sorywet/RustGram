@@ -9,6 +9,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
 
+mod proxy;
+
+pub use proxy::{ProxyConfig, effective_proxy, load_proxy, save_proxy};
+
 use crate::model::Credentials;
 use zeroize::Zeroizing;
 
@@ -87,10 +91,19 @@ fn save_at(root: &Path, credentials: &Credentials) -> Result<()> {
         std::process::id(),
         TEMP_ID.fetch_add(1, Ordering::Relaxed)
     ));
-    write_replace(&temp, &path, credentials)
+    write_replace(&temp, &path, |file| {
+        file.write_all(HEADER.as_bytes())?;
+        writeln!(file, "{}", credentials.api_id)?;
+        file.write_all(credentials.api_hash.as_bytes())?;
+        file.write_all(b"\n")
+    })
 }
 
-fn write_replace(temp: &Path, path: &Path, credentials: &Credentials) -> Result<()> {
+fn write_replace(
+    temp: &Path,
+    path: &Path,
+    write_contents: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -105,10 +118,7 @@ fn write_replace(temp: &Path, path: &Path, credentials: &Credentials) -> Result<
         {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        file.write_all(HEADER.as_bytes())?;
-        writeln!(file, "{}", credentials.api_id)?;
-        file.write_all(credentials.api_hash.as_bytes())?;
-        file.write_all(b"\n")?;
+        write_contents(&mut file)?;
         file.sync_all()?;
         Ok(())
     })();

@@ -16,6 +16,7 @@ use crate::{
 pub enum Outcome {
     Authorized,
     Cancelled,
+    Reconnect,
     Closed,
 }
 
@@ -52,6 +53,9 @@ pub async fn authenticate(
         let Some(command) = command else {
             return Ok(Outcome::Closed);
         };
+        if matches!(command, Command::Reconnect) {
+            return Ok(Outcome::Reconnect);
+        }
         let result: Result<Stage> = async {
             match command {
                 Command::QrLogin => {

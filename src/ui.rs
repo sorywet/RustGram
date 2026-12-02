@@ -30,6 +30,8 @@ pub struct RustGram {
     focus_login: bool,
     intro: bool,
     configure: bool,
+    proxy_dialog: Option<crate::settings::ProxyConfig>,
+    proxy_error: Option<String>,
     qr: Option<qr::LoginCode>,
     api_id: String,
     api_hash: Zeroizing<String>,
@@ -93,6 +95,8 @@ impl RustGram {
             focus_login: false,
             intro: true,
             configure: false,
+            proxy_dialog: None,
+            proxy_error: None,
             qr: None,
             api_id: String::new(),
             api_hash: Zeroizing::new(String::new()),
@@ -241,6 +245,15 @@ impl RustGram {
                 self.code.zeroize();
                 self.password.zeroize();
             }
+            Event::Reconnect => {
+                self.stage = Stage::Setup;
+                self.pending = 0;
+                self.qr = None;
+                self.code.zeroize();
+                self.password.zeroize();
+                self.delete_confirmation = None;
+                self.connect_after_proxy_change();
+            }
             Event::Disconnected => {
                 self.delete_confirmation = None;
                 self.stage = Stage::Setup;
@@ -284,6 +297,9 @@ impl eframe::App for RustGram {
             egui::Panel::top("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("RustGram");
+                    if ui.button("Прокси").clicked() {
+                        self.open_proxy_settings();
+                    }
                     if self.pending > 0 {
                         ui.spinner();
                         ui.label("Запрос к Telegram…");
@@ -314,6 +330,9 @@ impl eframe::App for RustGram {
             egui::CentralPanel::default().show(ui, |ui| {
                 self.login(ui);
             });
+        }
+        if self.proxy_dialog.is_some() {
+            self.proxy_settings(ui.ctx());
         }
     }
 }

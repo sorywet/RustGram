@@ -63,6 +63,19 @@ impl RustGram {
             }
             self.configure = true;
         }
+        if ui
+            .put(
+                egui::Rect::from_min_size(
+                    header.right_top() - egui::vec2(224.0, 0.0),
+                    egui::vec2(96.0, 56.0),
+                ),
+                egui::Button::new(RichText::new("ПРОКСИ").color(ui.visuals().hyperlink_color))
+                    .frame(false),
+            )
+            .clicked()
+        {
+            self.open_proxy_settings();
+        }
         let top = ((height - 406.0) / 2.0).max(76.0);
         let width = WIDTH.min(ui.available_width());
         egui::ScrollArea::vertical().show(ui, |ui| {

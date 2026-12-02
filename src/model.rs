@@ -139,8 +139,15 @@ pub enum Command {
     QrLogin,
     UsePhone,
     RefreshDialogs,
-    History { peer: PeerRef, before: Option<i32> },
-    Read { peer: PeerRef, max_id: i32 },
+    Reconnect,
+    History {
+        peer: PeerRef,
+        before: Option<i32>,
+    },
+    Read {
+        peer: PeerRef,
+        max_id: i32,
+    },
     Typing(PeerRef),
     Send {
         peer: PeerRef,
@@ -188,6 +195,7 @@ pub enum Event {
     Done,
     LoggedOut,
     Disconnected,
+    Reconnect,
     LoginCancelled,
 }
 

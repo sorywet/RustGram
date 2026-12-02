@@ -39,3 +39,88 @@ impl RustGram {
         self.configure &= open;
     }
 }
+
+impl RustGram {
+    pub(super) fn open_proxy_settings(&mut self) {
+        let config = match crate::settings::load_proxy() {
+            Ok(config) => {
+                self.proxy_error = None;
+                config
+            }
+            Err(error) => {
+                self.proxy_error = Some(error.to_string());
+                crate::settings::ProxyConfig::default()
+            }
+        };
+        self.proxy_dialog = Some(config);
+    }
+
+    pub(super) fn connect_after_proxy_change(&mut self) {
+        self.intro = false;
+        self.focus_login = true;
+        self.error = None;
+        if let Ok(credentials) = Credentials::parse(&self.api_id, &self.api_hash) {
+            self.submit(Command::Connect(credentials));
+        }
+    }
+
+    pub(super) fn proxy_settings(&mut self, context: &egui::Context) {
+        let Some(mut config) = self.proxy_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut saved = false;
+        let overridden = std::env::var_os("RUSTGRAM_PROXY").is_some();
+        egui::Window::new("Тип подключения")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(context, |ui| {
+                ui.label("Прямое соединение или пользовательский SOCKS5");
+                if overridden {
+                    ui.label("Прокси задан переменной RUSTGRAM_PROXY. Уберите её при запуске.");
+                }
+                ui.add_enabled_ui(!overridden && self.pending == 0, |ui| {
+                    ui.checkbox(&mut config.enabled, "Использовать прокси SOCKS5");
+                    ui.add_enabled_ui(config.enabled, |ui| {
+                        let label = ui.label("Сервер");
+                        ui.text_edit_singleline(&mut config.host)
+                            .labelled_by(label.id);
+                        let label = ui.label("Порт");
+                        ui.text_edit_singleline(&mut config.port)
+                            .labelled_by(label.id);
+                        let label = ui.label("Логин (необязательно)");
+                        ui.text_edit_singleline(&mut config.username)
+                            .labelled_by(label.id);
+                        let label = ui.label("Пароль (необязательно)");
+                        ui.add(egui::TextEdit::singleline(&mut *config.password).password(true))
+                            .labelled_by(label.id);
+                    });
+                    ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
+                    if ui.button("Сохранить и переподключиться").clicked() {
+                        match crate::settings::save_proxy(&config) {
+                            Ok(()) => {
+                                saved = true;
+                                self.proxy_error = None;
+                            }
+                            Err(error) => self.proxy_error = Some(error.to_string()),
+                        }
+                    }
+                });
+                if let Some(error) = &self.proxy_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            });
+        if saved {
+            if self.stage == Stage::Setup {
+                self.connect_after_proxy_change();
+            } else {
+                self.error = None;
+                self.submit(Command::Reconnect);
+            }
+        } else if open {
+            self.proxy_dialog = Some(config);
+        }
+    }
+}
