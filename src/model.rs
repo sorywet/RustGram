@@ -433,6 +433,7 @@ pub enum Command {
     Password(Zeroizing<String>),
     QrLogin,
     UsePhone,
+    CancelLogin,
     RefreshDialogs,
     LoadDevices,
     ManageDevice {

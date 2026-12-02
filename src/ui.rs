@@ -43,6 +43,11 @@ struct ForwardDraft {
     destination: Option<PeerRef>,
 }
 
+struct ChatTarget {
+    peer: PeerRef,
+    external: Option<(String, bool, i32)>,
+}
+
 struct EditDraft {
     id: i32,
     original: String,
@@ -58,6 +63,10 @@ pub struct RustGram {
     reconnect_attempt: usize,
     reconnect_at: Option<Instant>,
     pending: usize,
+    login_after_connect: Option<Command>,
+    pending_chat: Option<ChatTarget>,
+    logout_confirmation: bool,
+    focus_composer: bool,
     error: Option<String>,
     focus_login: bool,
     intro: bool,
@@ -162,6 +171,10 @@ impl RustGram {
             reconnect_attempt: 0,
             reconnect_at: None,
             pending: 0,
+            login_after_connect: None,
+            pending_chat: None,
+            logout_confirmation: false,
+            focus_composer: false,
             error: None,
             focus_login: false,
             intro: true,
@@ -230,6 +243,48 @@ impl RustGram {
     fn clear_selection(&mut self) {
         self.selecting = false;
         self.selected_messages.clear();
+    }
+
+    fn request_chat(&mut self, peer: PeerRef, external: Option<(String, bool, i32)>) {
+        let command = match &external {
+            Some((_, _, id)) => Command::Navigate {
+                peer,
+                direction: HistoryDirection::Around(*id),
+            },
+            None => Command::History { peer, before: None },
+        };
+        self.error = None;
+        if self.submit(command) {
+            self.pending_chat = Some(ChatTarget { peer, external });
+        }
+    }
+
+    fn activate_chat(&mut self, target: ChatTarget) {
+        self.selected = Some(target.peer);
+        self.clear_selection();
+        self.forward_draft = None;
+        self.browse = None;
+        self.resume_anchor = None;
+        self.message_search = None;
+        self.search_results = None;
+        self.delete_confirmation = None;
+        self.messages.clear();
+        self.read = None;
+        self.last_typing = None;
+        self.scroll_target = None;
+        self.newer_available = false;
+        self.older_available = false;
+        self.focus_composer = true;
+        self.historical = target.external.is_some();
+        if let Some((title, writable, _)) = target.external {
+            self.external_title = Some(title);
+            self.external_writable = writable;
+            self.global_search = false;
+            self.global_results = None;
+        } else {
+            self.external_title = None;
+            self.external_writable = false;
+        }
     }
 
     fn schedule_reconnect(&mut self) {
@@ -302,6 +357,8 @@ impl RustGram {
                 }
                 self.error = None;
                 if stage == Stage::Ready {
+                    self.login_after_connect = None;
+                    self.logout_confirmation = false;
                     self.reconnect_attempt = 0;
                     self.reconnect_at = None;
                     self.read = None;
@@ -326,6 +383,7 @@ impl RustGram {
                 Err(_) => self.error = Some("Не удалось сформировать QR-код входа.".into()),
             },
             Event::LoginCancelled => {
+                self.login_after_connect = None;
                 self.connection_check = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
@@ -337,6 +395,14 @@ impl RustGram {
             }
             Event::Done => {
                 self.pending = self.pending.saturating_sub(1);
+                if self.pending == 0 {
+                    self.pending_chat = None;
+                    if let Some(command) = self.login_after_connect.take()
+                        && self.stage == Stage::Phone
+                    {
+                        self.submit(command);
+                    }
+                }
                 self.transfer_progress = None;
                 self.upload_progress = None;
                 self.upload_committing = false;
@@ -494,7 +560,20 @@ impl RustGram {
                 peer,
                 mut messages,
                 older,
-            } if self.selected.is_some_and(|selected| selected.id == peer) => {
+            } if self.selected.is_some_and(|selected| selected.id == peer)
+                || (!older
+                    && self.pending_chat.as_ref().is_some_and(|target| {
+                        target.peer.id == peer && target.external.is_none()
+                    })) =>
+            {
+                if !older
+                    && self.pending_chat.as_ref().is_some_and(|target| {
+                        target.peer.id == peer && target.external.is_none()
+                    })
+                    && let Some(target) = self.pending_chat.take()
+                {
+                    self.activate_chat(target);
+                }
                 self.older_available = messages.len() == PAGE_SIZE;
                 if older {
                     self.scroll_target = self.messages.first().map(|message| message.id);
@@ -528,7 +607,23 @@ impl RustGram {
                 mut messages,
                 older,
                 newer,
-            } if self.selected.is_some_and(|selected| selected.id == peer) => {
+            } if self.selected.is_some_and(|selected| selected.id == peer)
+                || self.pending_chat.as_ref().is_some_and(|target| {
+                    target.peer.id == peer
+                        && target.external.as_ref().is_some_and(|(_, _, id)| {
+                            matches!(direction, HistoryDirection::Around(anchor) if anchor == *id)
+                        })
+                }) =>
+            {
+                if self.pending_chat.as_ref().is_some_and(|target| {
+                    target.peer.id == peer
+                        && target.external.as_ref().is_some_and(|(_, _, id)| {
+                            matches!(direction, HistoryDirection::Around(anchor) if anchor == *id)
+                        })
+                }) && let Some(target) = self.pending_chat.take()
+                {
+                    self.activate_chat(target);
+                }
                 match direction {
                     HistoryDirection::Around(id) => {
                         self.messages = messages;
@@ -762,6 +857,9 @@ impl RustGram {
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.login_after_connect = None;
+                self.pending_chat = None;
+                self.logout_confirmation = false;
                 self.browse = None;
                 self.resume_anchor = None;
                 self.last_attention = None;
@@ -819,6 +917,9 @@ impl RustGram {
                 self.password.zeroize();
             }
             Event::Reconnect => {
+                self.login_after_connect = None;
+                self.pending_chat = None;
+                self.logout_confirmation = false;
                 self.devices = None;
                 self.clear_selection();
                 self.forward_draft = None;
@@ -840,6 +941,9 @@ impl RustGram {
                 }
             }
             Event::Disconnected => {
+                self.login_after_connect = None;
+                self.pending_chat = None;
+                self.logout_confirmation = false;
                 self.devices = None;
                 self.clear_selection();
                 self.forward_draft = None;
@@ -868,6 +972,9 @@ impl RustGram {
             self.apply_event(event);
         }
         if self.backend.events.is_closed() {
+            self.login_after_connect = None;
+            self.pending_chat = None;
+            self.logout_confirmation = false;
             self.previews.clear();
             self.transfer_progress = None;
             self.upload_progress = None;
@@ -939,6 +1046,14 @@ impl eframe::App for RustGram {
                             ui.close();
                         }
                         ui.checkbox(&mut self.attention_enabled, "Сигнал в панели задач");
+                        ui.separator();
+                        if ui
+                            .add_enabled(self.pending == 0, egui::Button::new("Выйти из аккаунта"))
+                            .clicked()
+                        {
+                            self.logout_confirmation = true;
+                            ui.close();
+                        }
                     });
                     ui.strong("RustGram");
                     if self.devices_notice
@@ -957,14 +1072,6 @@ impl eframe::App for RustGram {
                     if self.pending > 0 {
                         ui.spinner();
                         ui.label("Запрос к Telegram…");
-                    }
-                    if self.stage == Stage::Ready
-                        && ui
-                            .add_enabled(self.pending == 0, egui::Button::new("Выйти из аккаунта"))
-                            .clicked()
-                    {
-                        self.error = None;
-                        self.submit(Command::Logout);
                     }
                 });
                 if let Some(error) = &self.error {
@@ -1049,6 +1156,31 @@ impl eframe::App for RustGram {
                     self.login(ui);
                 }
             });
+        }
+        if self.stage == Stage::Ready && self.logout_confirmation {
+            let mut open = true;
+            egui::Window::new("Выйти из аккаунта?")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Текущая сессия Telegram будет завершена, локальные черновики удалены.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Отмена").clicked() {
+                            self.logout_confirmation = false;
+                        }
+                        if ui
+                            .add_enabled(self.pending == 0, egui::Button::new("Выйти"))
+                            .clicked()
+                        {
+                            self.error = None;
+                            if self.submit(Command::Logout) {
+                                self.logout_confirmation = false;
+                            }
+                        }
+                    });
+                });
+            self.logout_confirmation &= open;
         }
         if self.proxy_dialog.is_some() {
             self.proxy_settings(ui.ctx());
@@ -1393,6 +1525,88 @@ mod tests {
         });
         assert_eq!(app.read, Some((peer.id, 9)));
         assert!(app.read_retry_after.is_none());
+    }
+
+    #[test]
+    fn chat_switch_waits_for_matching_history_and_preserves_old_chat_on_failure() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let old = test_peer(1);
+        let next = test_peer(2);
+        app.selected = Some(old);
+        app.messages = vec![test_message(4)];
+        app.drafts.insert(old.id, "Черновик".into());
+        app.pending_chat = Some(ChatTarget {
+            peer: next,
+            external: None,
+        });
+        app.pending = 1;
+        app.apply_event(Event::Error("Ошибка".into()));
+        app.apply_event(Event::Done);
+        assert!(app.pending_chat.is_none());
+        assert_eq!(app.selected.unwrap().id, old.id);
+        assert_eq!(app.messages[0].id, 4);
+        app.pending_chat = Some(ChatTarget {
+            peer: next,
+            external: None,
+        });
+        app.apply_event(Event::History {
+            peer: next.id,
+            messages: vec![test_message(9)],
+            older: false,
+        });
+        assert_eq!(app.selected.unwrap().id, next.id);
+        assert_eq!(app.messages[0].id, 9);
+        assert_eq!(app.drafts[&old.id], "Черновик");
+    }
+
+    #[test]
+    fn global_navigation_only_changes_chat_after_matching_result() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let old = test_peer(1);
+        let next = test_peer(2);
+        app.selected = Some(old);
+        app.global_search = true;
+        app.pending_chat = Some(ChatTarget {
+            peer: next,
+            external: Some(("Новый чат".into(), true, 9)),
+        });
+        app.apply_event(Event::HistoryWindow {
+            peer: next.id,
+            direction: HistoryDirection::Around(8),
+            messages: vec![test_message(8)],
+            older: false,
+            newer: false,
+        });
+        assert_eq!(app.selected.unwrap().id, old.id);
+        assert!(app.global_search);
+        app.apply_event(Event::HistoryWindow {
+            peer: next.id,
+            direction: HistoryDirection::Around(9),
+            messages: vec![test_message(9)],
+            older: false,
+            newer: false,
+        });
+        assert_eq!(app.selected.unwrap().id, next.id);
+        assert_eq!(app.scroll_target, Some(9));
+        assert!(!app.global_search);
+        assert!(app.external_writable);
+    }
+
+    #[test]
+    fn restoring_authorized_session_discards_deferred_login() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        app.pending = 1;
+        app.login_after_connect = Some(Command::QrLogin);
+        app.apply_event(Event::Stage(Stage::Ready));
+        app.apply_event(Event::Done);
+        assert!(app.login_after_connect.is_none());
+        assert_eq!(app.pending, 0);
+        app.login_after_connect = Some(Command::QrLogin);
+        app.apply_event(Event::Disconnected);
+        assert!(app.login_after_connect.is_none());
     }
 
     #[test]

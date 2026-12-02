@@ -172,23 +172,7 @@ impl RustGram {
         if let Some(peer) = selected
             && self.selected.is_none_or(|current| current.id != peer.id)
         {
-            self.selected = Some(peer);
-            self.clear_selection();
-            self.browse = None;
-            self.resume_anchor = None;
-            self.external_title = None;
-            self.historical = false;
-            self.newer_available = false;
-            self.scroll_target = None;
-            self.message_search = None;
-            self.search_results = None;
-            self.delete_confirmation = None;
-            self.messages.clear();
-            self.read = None;
-            self.last_typing = None;
-            self.error = None;
-            self.older_available = true;
-            self.submit(Command::History { peer, before: None });
+            self.request_chat(peer, None);
         }
         if self.dialogs.is_empty() && query.is_empty() && self.pending == 0 {
             ui.label("Доступных диалогов нет. Попробуйте обновить список.");
@@ -324,13 +308,35 @@ impl RustGram {
             };
             let response = ui.add(
                 egui::TextEdit::multiline(draft)
+                    .id_salt(("composer", peer.id))
+                    .return_key(egui::KeyboardShortcut::new(
+                        egui::Modifiers::SHIFT,
+                        egui::Key::Enter,
+                    ))
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
                     .hint_text("Сообщение"),
             );
+            if self.focus_composer && self.pending == 0 {
+                response.request_focus();
+                self.focus_composer = false;
+            }
             typing = !editing && response.changed() && !draft.is_empty();
             let shortcut = response.has_focus()
-                && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
+                && ui.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if !modifiers.shift && !modifiers.alt
+                        )
+                    })
+                });
             ui.horizontal(|ui| {
                 let label = if editing {
                     "Сохранить"
@@ -344,7 +350,7 @@ impl RustGram {
                 };
                 send =
                     ui.add_enabled(valid, egui::Button::new(label)).clicked() || shortcut && valid;
-                ui.label("Ctrl/Cmd + Enter");
+                ui.label("Enter · Shift+Enter — новая строка");
             });
         });
         if remove_attachment {
@@ -516,29 +522,7 @@ impl RustGram {
                 }
             });
         if let Some((peer, title, id, writable)) = selected {
-            self.error = None;
-            if self.submit(Command::Navigate {
-                peer,
-                direction: HistoryDirection::Around(id),
-            }) {
-                self.selected = Some(peer);
-                self.clear_selection();
-                self.browse = None;
-                self.resume_anchor = None;
-                self.external_title = Some(title);
-                self.external_writable = writable;
-                self.messages.clear();
-                self.message_search = None;
-                self.search_results = None;
-                self.global_search = false;
-                self.global_results = None;
-                self.delete_confirmation = None;
-                self.historical = true;
-                self.newer_available = false;
-                self.scroll_target = None;
-                self.read = None;
-                self.last_typing = None;
-            }
+            self.request_chat(peer, Some((title, writable, id)));
         }
     }
 
