@@ -72,7 +72,27 @@ pub fn validate_message(text: &str) -> Result<(), &'static str> {
 }
 
 pub fn supported_peer(peer: &Peer) -> bool {
-    matches!(peer, Peer::User(_) | Peer::Group(_))
+    matches!(peer, Peer::User(_) | Peer::Group(_) | Peer::Channel(_))
+}
+
+pub fn can_write(peer: &Peer) -> bool {
+    match peer {
+        Peer::Channel(channel) => {
+            channel.raw.creator || channel.admin_rights().is_some_and(|rights| rights.post_messages)
+        }
+        Peer::User(user) => !user.deleted(),
+        Peer::Group(_) => true,
+        Peer::Community(_) => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DialogCategory {
+    Contact,
+    User,
+    Bot,
+    Group,
+    Channel,
 }
 
 pub struct Dialog {
@@ -82,6 +102,28 @@ pub struct Dialog {
     pub date: String,
     pub unread: i32,
     pub pinned: bool,
+    pub archived: bool,
+    pub muted: bool,
+    pub unread_mark: bool,
+    pub can_write: bool,
+    pub category: DialogCategory,
+    pub self_chat: bool,
+    pub mentions: i32,
+}
+
+pub struct ChatFolder {
+    pub id: i32,
+    pub title: String,
+    pub members: Vec<PeerId>,
+}
+
+#[derive(Clone, Copy)]
+pub enum DialogAction {
+    Archive(bool),
+    Pin(bool),
+    Mute(bool),
+    Unread,
+    Read,
 }
 
 pub const HISTORY_WINDOW: usize = 500;
@@ -90,6 +132,7 @@ pub struct GlobalHit {
     pub peer: PeerRef,
     pub title: String,
     pub message: ChatMessage,
+    pub can_write: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +256,11 @@ pub enum Command {
     GlobalSearch {
         query: String,
     },
+    ManageDialog {
+        peer: PeerRef,
+        action: DialogAction,
+    },
+    MoreDialogs,
     Read {
         peer: PeerRef,
         max_id: i32,
@@ -262,6 +310,12 @@ pub enum Event {
         expires: i32,
     },
     Dialogs(Vec<Dialog>),
+    Folders(Vec<ChatFolder>),
+    DialogManaged {
+        peer: PeerId,
+        action: DialogAction,
+    },
+    DialogsChanged,
     History {
         peer: PeerId,
         messages: Vec<ChatMessage>,

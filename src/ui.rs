@@ -49,11 +49,15 @@ pub struct RustGram {
     code: Zeroizing<String>,
     password: Zeroizing<String>,
     dialogs: Vec<Dialog>,
+    folders: Vec<ChatFolder>,
+    folder_id: Option<i32>,
+    archive_view: bool,
     dialog_search: String,
     message_search: Option<String>,
     search_results: Option<(String, Vec<ChatMessage>)>,
     selected: Option<PeerRef>,
     external_title: Option<String>,
+    external_writable: bool,
     global_search: bool,
     global_results: Option<(String, Vec<GlobalHit>)>,
     messages: Vec<ChatMessage>,
@@ -68,6 +72,7 @@ pub struct RustGram {
     edits: HashMap<PeerId, EditDraft>,
     delete_confirmation: Option<(PeerId, i32)>,
     dirty: bool,
+    dialogs_dirty: bool,
     reload_history: bool,
     older_available: bool,
     read: Option<(PeerId, i32)>,
@@ -126,11 +131,15 @@ impl RustGram {
             code: Zeroizing::new(String::new()),
             password: Zeroizing::new(String::new()),
             dialogs: Vec::new(),
+            folders: Vec::new(),
+            folder_id: None,
+            archive_view: false,
             dialog_search: String::new(),
             message_search: None,
             search_results: None,
             selected: None,
             external_title: None,
+            external_writable: false,
             global_search: false,
             global_results: None,
             messages: Vec::new(),
@@ -145,6 +154,7 @@ impl RustGram {
             edits: HashMap::new(),
             delete_confirmation: None,
             dirty: false,
+            dialogs_dirty: false,
             reload_history: false,
             older_available: true,
             read: None,
@@ -217,6 +227,26 @@ impl RustGram {
                 self.notice = Some(format!("Файл сохранён: {}", path.display()));
             }
             Event::Error(error) => self.error = Some(error),
+            Event::Folders(folders) => {
+                if self.folder_id.is_some_and(|id| !folders.iter().any(|folder| folder.id == id)) {
+                    self.folder_id = None;
+                }
+                self.folders = folders;
+            }
+            Event::DialogsChanged => self.dialogs_dirty = true,
+            Event::DialogManaged { peer, action } => {
+                if matches!(action, DialogAction::Unread)
+                    && self.selected.is_some_and(|selected| selected.id == peer)
+                {
+                    self.selected = None;
+                    self.external_title = None;
+                    self.messages.clear();
+                    self.message_search = None;
+                    self.search_results = None;
+                    self.delete_confirmation = None;
+                    self.read = None;
+                }
+            }
             Event::Dialogs(dialogs) => {
                 self.dialogs = dialogs;
                 if self.external_title.is_none()
@@ -276,7 +306,10 @@ impl RustGram {
                     HistoryDirection::Newer(_) => {
                         self.scroll_target = messages.first().map(|message| message.id);
                         messages.retain(|message| {
-                            !self.messages.iter().any(|existing| existing.id == message.id)
+                            !self
+                                .messages
+                                .iter()
+                                .any(|existing| existing.id == message.id)
                         });
                         self.messages.append(&mut messages);
                         let excess = self.messages.len().saturating_sub(HISTORY_WINDOW);
@@ -339,6 +372,10 @@ impl RustGram {
                 self.pending = 0;
                 self.qr = None;
                 self.dialogs.clear();
+                self.folders.clear();
+                self.folder_id = None;
+                self.archive_view = false;
+                self.dialogs_dirty = false;
                 self.dialog_search.clear();
                 self.message_search = None;
                 self.search_results = None;
@@ -412,9 +449,10 @@ impl RustGram {
                 {
                     self.submit(Command::History { peer, before: None });
                 }
-            } else if self.dirty {
+            } else if self.dirty || self.dialogs_dirty {
+                self.reload_history = self.dirty && self.selected.is_some() && !self.historical;
                 self.dirty = false;
-                self.reload_history = self.selected.is_some() && !self.historical;
+                self.dialogs_dirty = false;
                 self.submit(Command::RefreshDialogs);
             }
         }

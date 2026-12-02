@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod chats;
 mod media;
 mod proxy;
 
@@ -171,9 +172,9 @@ async fn account(
         drop(credentials);
         events.emit(Event::Stage(Stage::Ready)).await?;
         let mut peers = HashMap::new();
-        match dialogs(&client, &mut peers).await {
-            Ok(dialogs) => events.emit(Event::Dialogs(dialogs)).await?,
-            Err(error) => events.error(error).await?,
+        let mut dialog_limit = PAGE_SIZE;
+        if let Err(error) = refresh_dialogs(&client, &mut peers, dialog_limit, events).await {
+            events.error(error).await?;
         }
         events.emit(Event::Done).await?;
         let (forward, receiver) = mpsc::channel(100);
@@ -205,7 +206,7 @@ async fn account(
                             Ok(_) => { signed_out = true; break; }
                             Err(error) => events.error(error).await?,
                         }
-                    } else if let Err(error) = execute(&client, command, &mut peers, &mut newest, events).await {
+                    } else if let Err(error) = execute(&client, command, &mut peers, &mut newest, &mut dialog_limit, events).await {
                         events.error(error).await?;
                     }
                     if !background { events.emit(Event::Done).await?; }
@@ -214,6 +215,9 @@ async fn account(
                     match update? {
                         Update::NewMessage(_) | Update::MessageEdited(_) | Update::MessageDeleted(_) => {
                             events.emit(Event::Changed).await?;
+                        }
+                        Update::Raw(raw) if chats::affects_dialogs(&raw.raw) => {
+                            events.emit(Event::DialogsChanged).await?;
                         }
                         _ => {}
                     }
@@ -250,17 +254,34 @@ async fn account(
     result
 }
 
-async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Result<Vec<Dialog>> {
+async fn dialogs(
+    client: &Client,
+    peers: &mut HashMap<PeerId, PeerRef>,
+    limit: usize,
+) -> Result<Vec<Dialog>> {
     request(async {
-        let mut iterator = client.iter_dialogs().limit(PAGE_SIZE);
+        let mut iterator = client.iter_dialogs().limit(limit);
         let mut dialogs = Vec::new();
         while let Some(dialog) = iterator.next().await? {
             if !supported_peer(dialog.peer()) {
                 continue;
             }
-            let (unread, pinned) = match &dialog.raw {
-                grammers_client::tl::enums::Dialog::Dialog(raw) => (raw.unread_count, raw.pinned),
-                _ => (0, false),
+            let grammers_client::tl::enums::Dialog::Dialog(raw) = &dialog.raw else {
+                continue;
+            };
+            let notify: grammers_client::tl::types::PeerNotifySettings =
+                raw.notify_settings.clone().into();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let muted = notify.mute_until.is_some_and(|until| i64::from(until) > now as i64);
+            let category = match dialog.peer() {
+                grammers_client::peer::Peer::User(user) if user.is_bot() => DialogCategory::Bot,
+                grammers_client::peer::Peer::User(user) if user.contact() => DialogCategory::Contact,
+                grammers_client::peer::Peer::User(_) => DialogCategory::User,
+                grammers_client::peer::Peer::Channel(_) => DialogCategory::Channel,
+                _ => DialogCategory::Group,
             };
             let (preview, date) = dialog.last_message.as_ref().map_or_else(
                 || (String::new(), String::new()),
@@ -280,8 +301,15 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
                 title: dialog.peer().name().unwrap_or("Без имени").to_owned(),
                 preview,
                 date,
-                unread,
-                pinned,
+                unread: raw.unread_count,
+                pinned: raw.pinned,
+                archived: raw.folder_id == Some(1),
+                muted,
+                unread_mark: raw.unread_mark,
+                can_write: can_write(dialog.peer()),
+                category,
+                self_chat: matches!(dialog.peer(), grammers_client::peer::Peer::User(user) if user.is_self()),
+                mentions: raw.unread_mentions_count,
             });
         }
         Ok::<_, grammers_client::InvocationError>(dialogs)
@@ -291,6 +319,22 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
         // Keep references discovered through global search until the account closes.
         peers.extend(dialogs.iter().map(|dialog| (dialog.peer.id, dialog.peer)));
     })
+}
+
+async fn refresh_dialogs(
+    client: &Client,
+    peers: &mut HashMap<PeerId, PeerRef>,
+    limit: usize,
+    events: &Emitter,
+) -> Result<()> {
+    let list = dialogs(client, peers, limit).await?;
+    let folders = chats::folders(client, &list).await;
+    events.emit(Event::Dialogs(list)).await?;
+    match folders {
+        Ok(folders) => events.emit(Event::Folders(folders)).await?,
+        Err(error) => events.error(error).await?,
+    }
+    Ok(())
 }
 
 async fn history(client: &Client, peer: PeerRef, before: Option<i32>) -> Result<Vec<Message>> {
@@ -341,12 +385,14 @@ async fn execute(
     command: Command,
     peers: &mut HashMap<PeerId, PeerRef>,
     newest: &mut Option<Message>,
+    dialog_limit: &mut usize,
     events: &Emitter,
 ) -> Result<()> {
-    if let Command::RefreshDialogs = command {
-        return events
-            .emit(Event::Dialogs(dialogs(client, peers).await?))
-            .await;
+    if matches!(command, Command::RefreshDialogs | Command::MoreDialogs) {
+        if matches!(command, Command::MoreDialogs) {
+            *dialog_limit = dialog_limit.saturating_add(PAGE_SIZE);
+        }
+        return refresh_dialogs(client, peers, *dialog_limit, events).await;
     }
     if let Command::GlobalSearch { query } = command {
         if query.trim().is_empty() || query.len() > 1024 {
@@ -356,7 +402,10 @@ async fn execute(
             let mut iterator = client.search_all_messages().query(&query).limit(PAGE_SIZE);
             let mut hits = Vec::new();
             while let Some(message) = iterator.next().await? {
-                let Some(peer) = message.peer_ref().await.map_err(anyhow::Error::from_boxed)?
+                let Some(peer) = message
+                    .peer_ref()
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?
                 else {
                     continue;
                 };
@@ -372,6 +421,7 @@ async fn execute(
                     peer,
                     title,
                     message: ChatMessage::from(&message),
+                    can_write: message.peer().is_some_and(can_write),
                 });
             }
             Ok::<_, anyhow::Error>(hits)
@@ -383,6 +433,7 @@ async fn execute(
     let peer = match &command {
         Command::History { peer, .. }
         | Command::Navigate { peer, .. }
+        | Command::ManageDialog { peer, .. }
         | Command::Send { peer, .. }
         | Command::SendFile { peer, .. }
         | Command::Download { peer, .. }
@@ -436,6 +487,11 @@ async fn execute(
                     newer,
                 })
                 .await?;
+        }
+        Command::ManageDialog { action, .. } => {
+            chats::manage(client, peer, action).await?;
+            events.emit(Event::DialogManaged { peer: peer.id, action }).await?;
+            events.emit(Event::DialogsChanged).await?;
         }
         Command::Search { query, .. } => {
             if query.trim().is_empty() || query.len() > 1024 {
@@ -539,6 +595,7 @@ async fn execute(
                 .filter(|message| message.peer_id() == peer.id && message.id() == max_id)
             {
                 request(message.mark_as_read()).await?;
+                events.emit(Event::DialogsChanged).await?;
             }
         }
         Command::Typing(_) => {

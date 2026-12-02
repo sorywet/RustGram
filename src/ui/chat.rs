@@ -43,13 +43,45 @@ impl RustGram {
             self.dirty = true;
             self.read = None;
         }
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.archive_view && self.folder_id.is_none(), "Все чаты").clicked() {
+                self.archive_view = false;
+                self.folder_id = None;
+            }
+            if ui.selectable_label(self.archive_view, "Архив").clicked() {
+                self.archive_view = true;
+                self.folder_id = None;
+            }
+        });
+        if !self.folders.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for folder in &self.folders {
+                    if ui.selectable_label(self.folder_id == Some(folder.id), &folder.title).clicked() {
+                        self.folder_id = Some(folder.id);
+                        self.archive_view = false;
+                    }
+                }
+            });
+        }
         let query = self.dialog_search.trim().to_lowercase();
-        let visible: Vec<_> = self
+        let folder = self.folder_id.and_then(|id| self.folders.iter().find(|folder| folder.id == id));
+        let mut visible: Vec<_> = self
             .dialogs
             .iter()
-            .filter(|dialog| dialog.title.to_lowercase().contains(query.as_str()))
+            .filter(|dialog| {
+                let in_view = if let Some(folder) = folder {
+                    folder.members.contains(&dialog.peer.id)
+                } else {
+                    dialog.archived == self.archive_view
+                };
+                in_view && dialog.title.to_lowercase().contains(query.as_str())
+            })
             .collect();
+        if let Some(folder) = folder {
+            visible.sort_by_key(|dialog| folder.members.iter().position(|id| *id == dialog.peer.id));
+        }
         let mut selected = None;
+        let mut manage = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().id_salt("dialogs").show_rows(
             ui,
@@ -62,13 +94,27 @@ impl RustGram {
                     let response = ui
                         .add_enabled_ui(self.pending == 0, |ui| dialog_row(ui, dialog, active))
                         .inner;
+                    response.context_menu(|ui| {
+                        if self.pending == 0 {
+                            manage = dialog_menu(ui, dialog).map(|action| (dialog.peer, action)).or(manage);
+                        }
+                    });
                     if response.on_hover_text(&dialog.title).clicked() {
                         selected = Some(dialog.peer);
                     }
                 }
             },
         );
-        if visible.is_empty() && !query.is_empty() {
+        let empty = visible.is_empty();
+        if let Some((peer, action)) = manage {
+            self.error = None;
+            self.submit(Command::ManageDialog { peer, action });
+        }
+        if ui.add_enabled(self.pending == 0, egui::Button::new("Загрузить ещё чаты")).clicked() {
+            self.error = None;
+            self.submit(Command::MoreDialogs);
+        }
+        if empty && !query.is_empty() {
             ui.label("Среди загруженных чатов ничего не найдено");
         }
         if let Some(peer) = selected
@@ -261,11 +307,11 @@ impl RustGram {
                         )
                         .clicked()
                     {
-                        selected = Some((hit.peer, hit.title.clone(), hit.message.id));
+                        selected = Some((hit.peer, hit.title.clone(), hit.message.id, hit.can_write));
                     }
                 }
             });
-        if let Some((peer, title, id)) = selected {
+        if let Some((peer, title, id, writable)) = selected {
             self.error = None;
             if self.submit(Command::Navigate {
                 peer,
@@ -273,6 +319,7 @@ impl RustGram {
             }) {
                 self.selected = Some(peer);
                 self.external_title = Some(title);
+                self.external_writable = writable;
                 self.messages.clear();
                 self.message_search = None;
                 self.search_results = None;
@@ -376,13 +423,25 @@ impl RustGram {
             self.search_view(ui, peer);
             return;
         }
+        let writable = self
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.peer.id == peer.id)
+            .map_or(self.external_writable, |dialog| dialog.can_write);
         egui::Panel::bottom("composer").show(ui, |ui| {
             self.confirm_delete(ui, peer);
-            self.composer(ui, peer);
+            if writable {
+                self.composer(ui, peer);
+            } else {
+                ui.label("Чат доступен для чтения");
+            }
         });
         if self.historical
             && ui
-                .add_enabled(self.pending == 0, egui::Button::new("К последним сообщениям"))
+                .add_enabled(
+                    self.pending == 0,
+                    egui::Button::new("К последним сообщениям"),
+                )
                 .clicked()
         {
             self.error = None;
@@ -493,6 +552,22 @@ impl RustGram {
     }
 }
 
+fn dialog_menu(ui: &mut egui::Ui, dialog: &Dialog) -> Option<DialogAction> {
+    let choices = [
+        (if dialog.archived { "Вернуть из архива" } else { "В архив" }, DialogAction::Archive(!dialog.archived)),
+        (if dialog.pinned { "Открепить" } else { "Закрепить" }, DialogAction::Pin(!dialog.pinned)),
+        (if dialog.muted { "Включить уведомления" } else { "Отключить уведомления" }, DialogAction::Mute(!dialog.muted)),
+        (if dialog.unread > 0 || dialog.unread_mark { "Прочитать" } else { "Отметить непрочитанным" }, if dialog.unread > 0 || dialog.unread_mark { DialogAction::Read } else { DialogAction::Unread }),
+    ];
+    for (label, action) in choices {
+        if ui.button(label).clicked() {
+            ui.close();
+            return Some(action);
+        }
+    }
+    None
+}
+
 // Telegram Desktop: dialogs/dialogs.style (62px row, 46px avatar).
 fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Response {
     let (rect, response) =
@@ -541,6 +616,8 @@ fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Respons
         dialog.unread.min(999).to_string()
     } else if dialog.pinned {
         "•".into()
+    } else if dialog.unread_mark {
+        "●".into()
     } else {
         String::new()
     };
@@ -553,7 +630,7 @@ fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Respons
     text_painter.text(
         egui::pos2(text_left, rect.top() + 10.0),
         egui::Align2::LEFT_TOP,
-        &dialog.title,
+        if dialog.muted { format!("{} · без звука", dialog.title) } else { dialog.title.clone() },
         egui::FontId::proportional(14.0),
         foreground,
     );
