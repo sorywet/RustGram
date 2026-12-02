@@ -129,7 +129,7 @@ pub async fn authenticate(
                 if matches!(error.downcast_ref::<grammers_client::InvocationError>(), Some(grammers_client::InvocationError::Rpc(rpc)) if matches!(rpc.name.as_str(), "API_ID_PUBLISHED_FLOOD" | "API_ID_INVALID" | "API_HASH_INVALID"))
                 {
                     bail!(
-                        "Telegram отклонил API-данные приложения. Укажите собственные api_id и api_hash RustGram в настройках приложения. Публичные тестовые данные ограничены сервером."
+                        "Telegram отклонил API-данные RustGram. Проверьте их в настройках приложения."
                     );
                 }
                 events.error(error).await?;

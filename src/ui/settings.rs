@@ -13,14 +13,15 @@ impl RustGram {
                 ui.label(
                     "API-данные приложения RustGram из my.telegram.org → API development tools",
                 );
-                ui.label("Эта настройка нужна разработчику сборки один раз.");
+                ui.label("Настройка разработчика: один раз для всего приложения. Пользователям регистрировать API не потребуется.");
                 let label = ui.label("api_id");
                 ui.text_edit_singleline(&mut self.api_id)
                     .labelled_by(label.id);
                 let label = ui.label("api_hash");
                 ui.add(egui::TextEdit::singleline(&mut *self.api_hash).password(true))
                     .labelled_by(label.id);
-                if ui.button("Сохранить").clicked() {
+                if let Some(error) = &self.error { ui.colored_label(ui.visuals().error_fg_color,error); }
+                if ui.add_enabled(self.pending == 0,egui::Button::new("Сохранить")).clicked() {
                     match Credentials::parse(&self.api_id, &self.api_hash)
                         .map_err(anyhow::Error::msg)
                         .and_then(|credentials| crate::settings::save(&credentials))

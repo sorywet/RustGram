@@ -22,15 +22,6 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    #[cfg(feature = "telegram-test-api")]
-    pub fn development() -> Self {
-        // Public test-only values from tdesktop/docs/api_credentials.md; never deploy this feature to end users.
-        Self {
-            api_id: 17349,
-            api_hash: Zeroizing::new("344583e45741c457fe1862106095a5eb".into()),
-        }
-    }
-
     pub fn parse(id: &str, hash: &str) -> Result<Self, &'static str> {
         let api_id = id
             .trim()

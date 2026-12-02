@@ -8,9 +8,6 @@ description = "An experimental desktop client for Telegram, written in Rust"
 repository = "https://github.com/sorywet/RustGram"
 publish = false
 
-[features]
-telegram-test-api = []
-
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

@@ -1,0 +1,234 @@
+# Country name, ISO 3166-1 alpha-2, primary calling code.
+# Source: Telegram Desktop Telegram/SourceFiles/countries/countries_instance.cpp (FallbackList), revision 56643aa.
+# Copyright Telegram Desktop Authors; GPL-3.0-or-later.
+Andorra	AD	376	Андорра
+United Arab Emirates	AE	971	Объединённые Арабские Эмираты
+Afghanistan	AF	93	Афганистан
+Antigua & Barbuda	AG	1268	Антигуа и Барбуда
+Anguilla	AI	1264	Ангилья
+Albania	AL	355	Албания
+Armenia	AM	374	Армения
+Angola	AO	244	Ангола
+Argentina	AR	54	Аргентина
+American Samoa	AS	1684	Американское Самоа
+Austria	AT	43	Австрия
+Australia	AU	61	Австралия
+Aruba	AW	297	Аруба
+Azerbaijan	AZ	994	Азербайджан
+Bosnia & Herzegovina	BA	387	Босния и Герцеговина
+Barbados	BB	1246	Барбадос
+Bangladesh	BD	880	Бангладеш
+Belgium	BE	32	Бельгия
+Burkina Faso	BF	226	Буркина-Фасо
+Bulgaria	BG	359	Болгария
+Bahrain	BH	973	Бахрейн
+Burundi	BI	257	Бурунди
+Benin	BJ	229	Бенин
+Bermuda	BM	1441	Бермуды
+Brunei Darussalam	BN	673	Бруней-Даруссалам
+Bolivia	BO	591	Боливия
+Bonaire, Sint Eustatius & Saba	BQ	599	Бонэйр, Синт-Эстатиус и Саба
+Brazil	BR	55	Бразилия
+Bahamas	BS	1242	Багамы
+Bhutan	BT	975	Бутан
+Botswana	BW	267	Ботсвана
+Belarus	BY	375	Беларусь
+Belize	BZ	501	Белиз
+Canada	CA	1	Канада
+Congo (Dem. Rep.)	CD	243	Демократическая Республика Конго
+Central African Rep.	CF	236	Центральноафриканская Республика
+Congo (Rep.)	CG	242	Республика Конго
+Switzerland	CH	41	Швейцария
+Côte d'Ivoire	CI	225	Кот-д’Ивуар
+Cook Islands	CK	682	Острова Кука
+Chile	CL	56	Чили
+Cameroon	CM	237	Камерун
+China	CN	86	Китай
+Colombia	CO	57	Колумбия
+Costa Rica	CR	506	Коста-Рика
+Cuba	CU	53	Куба
+Cape Verde	CV	238	Кабо-Верде
+Curaçao	CW	599	Кюрасао
+Cyprus	CY	357	Кипр
+Czech Republic	CZ	420	Чехия
+Germany	DE	49	Германия
+Djibouti	DJ	253	Джибути
+Denmark	DK	45	Дания
+Dominica	DM	1767	Доминика
+Dominican Rep.	DO	1809	Доминиканская Республика
+Algeria	DZ	213	Алжир
+Ecuador	EC	593	Эквадор
+Estonia	EE	372	Эстония
+Egypt	EG	20	Египет
+Eritrea	ER	291	Эритрея
+Spain	ES	34	Испания
+Ethiopia	ET	251	Эфиопия
+Finland	FI	358	Финляндия
+Fiji	FJ	679	Фиджи
+Falkland Islands	FK	500	Фолклендские острова
+Micronesia	FM	691	Федеративные Штаты Микронезии
+Faroe Islands	FO	298	Фарерские острова
+France	FR	33	Франция
+Gabon	GA	241	Габон
+United Kingdom	GB	44	Великобритания
+Grenada	GD	1473	Гренада
+Georgia	GE	995	Грузия
+French Guiana	GF	594	Французская Гвиана
+Ghana	GH	233	Гана
+Gibraltar	GI	350	Гибралтар
+Greenland	GL	299	Гренландия
+Gambia	GM	220	Гамбия
+Guinea	GN	224	Гвинея
+Guadeloupe	GP	590	Гваделупа
+Equatorial Guinea	GQ	240	Экваториальная Гвинея
+Greece	GR	30	Греция
+Guatemala	GT	502	Гватемала
+Guam	GU	1671	Гуам
+Guinea-Bissau	GW	245	Гвинея-Бисау
+Guyana	GY	592	Гайана
+Hong Kong	HK	852	Гонконг
+Honduras	HN	504	Гондурас
+Croatia	HR	385	Хорватия
+Haiti	HT	509	Гаити
+Hungary	HU	36	Венгрия
+Indonesia	ID	62	Индонезия
+Ireland	IE	353	Ирландия
+Israel	IL	972	Израиль
+India	IN	91	Индия
+Diego Garcia	IO	246	Диего-Гарсия
+Iraq	IQ	964	Ирак
+Iran	IR	98	Иран
+Iceland	IS	354	Исландия
+Italy	IT	39	Италия
+Jamaica	JM	1876	Ямайка
+Jordan	JO	962	Иордания
+Japan	JP	81	Япония
+Kenya	KE	254	Кения
+Kyrgyzstan	KG	996	Кыргызстан
+Cambodia	KH	855	Камбоджа
+Kiribati	KI	686	Кирибати
+Comoros	KM	269	Коморы
+Saint Kitts & Nevis	KN	1869	Сент-Китс и Невис
+North Korea	KP	850	КНДР
+South Korea	KR	82	Южная Корея
+Kuwait	KW	965	Кувейт
+Cayman Islands	KY	1345	Каймановы острова
+Kazakhstan	KZ	7	Казахстан
+Laos	LA	856	Лаос
+Lebanon	LB	961	Ливан
+Saint Lucia	LC	1758	Сент-Люсия
+Liechtenstein	LI	423	Лихтенштейн
+Sri Lanka	LK	94	Шри-Ланка
+Liberia	LR	231	Либерия
+Lesotho	LS	266	Лесото
+Lithuania	LT	370	Литва
+Luxembourg	LU	352	Люксембург
+Latvia	LV	371	Латвия
+Libya	LY	218	Ливия
+Morocco	MA	212	Марокко
+Monaco	MC	377	Монако
+Moldova	MD	373	Молдова
+Montenegro	ME	382	Черногория
+Madagascar	MG	261	Мадагаскар
+Marshall Islands	MH	692	Маршалловы Острова
+North Macedonia	MK	389	Северная Македония
+Mali	ML	223	Мали
+Myanmar	MM	95	Мьянма
+Mongolia	MN	976	Монголия
+Macau	MO	853	Макао
+Northern Mariana Islands	MP	1670	Северные Марианские острова
+Martinique	MQ	596	Мартиника
+Mauritania	MR	222	Мавритания
+Montserrat	MS	1664	Монтсеррат
+Malta	MT	356	Мальта
+Mauritius	MU	230	Маврикий
+Maldives	MV	960	Мальдивы
+Malawi	MW	265	Малави
+Mexico	MX	52	Мексика
+Malaysia	MY	60	Малайзия
+Mozambique	MZ	258	Мозамбик
+Namibia	NA	264	Намибия
+New Caledonia	NC	687	Новая Каледония
+Niger	NE	227	Нигер
+Norfolk Island	NF	672	Остров Норфолк
+Nigeria	NG	234	Нигерия
+Nicaragua	NI	505	Никарагуа
+Netherlands	NL	31	Нидерланды
+Norway	NO	47	Норвегия
+Nepal	NP	977	Непал
+Nauru	NR	674	Науру
+Niue	NU	683	Ниуэ
+New Zealand	NZ	64	Новая Зеландия
+Oman	OM	968	Оман
+Panama	PA	507	Панама
+Peru	PE	51	Перу
+French Polynesia	PF	689	Французская Полинезия
+Papua New Guinea	PG	675	Папуа — Новая Гвинея
+Philippines	PH	63	Филиппины
+Pakistan	PK	92	Пакистан
+Poland	PL	48	Польша
+Saint Pierre & Miquelon	PM	508	Сен-Пьер и Микелон
+Puerto Rico	PR	1787	Пуэрто-Рико
+Palestine	PS	970	Палестина
+Portugal	PT	351	Португалия
+Palau	PW	680	Палау
+Paraguay	PY	595	Парагвай
+Qatar	QA	974	Катар
+Réunion	RE	262	Реюньон
+Romania	RO	40	Румыния
+Serbia	RS	381	Сербия
+Russian Federation	RU	7	Россия
+Rwanda	RW	250	Руанда
+Saudi Arabia	SA	966	Саудовская Аравия
+Solomon Islands	SB	677	Соломоновы Острова
+Seychelles	SC	248	Сейшельские Острова
+Sudan	SD	249	Судан
+Sweden	SE	46	Швеция
+Singapore	SG	65	Сингапур
+Saint Helena	SH	247	Остров Святой Елены
+Slovenia	SI	386	Словения
+Slovakia	SK	421	Словакия
+Sierra Leone	SL	232	Сьерра-Леоне
+San Marino	SM	378	Сан-Марино
+Senegal	SN	221	Сенегал
+Somalia	SO	252	Сомали
+Suriname	SR	597	Суринам
+South Sudan	SS	211	Южный Судан
+São Tomé & Príncipe	ST	239	Сан-Томе и Принсипи
+El Salvador	SV	503	Сальвадор
+Sint Maarten	SX	1721	Синт-Мартен
+Syria	SY	963	Сирия
+Eswatini	SZ	268	Эсватини
+Turks & Caicos Islands	TC	1649	Тёркс и Кайкос
+Chad	TD	235	Чад
+Togo	TG	228	Того
+Thailand	TH	66	Таиланд
+Tajikistan	TJ	992	Таджикистан
+Tokelau	TK	690	Токелау
+Timor-Leste	TL	670	Восточный Тимор
+Turkmenistan	TM	993	Туркменистан
+Tunisia	TN	216	Тунис
+Tonga	TO	676	Тонга
+Turkey	TR	90	Турция
+Trinidad & Tobago	TT	1868	Тринидад и Тобаго
+Tuvalu	TV	688	Тувалу
+Taiwan	TW	886	Тайвань
+Tanzania	TZ	255	Танзания
+Ukraine	UA	380	Украина
+Uganda	UG	256	Уганда
+USA	US	1	США
+Uruguay	UY	598	Уругвай
+Uzbekistan	UZ	998	Узбекистан
+Saint Vincent & the Grenadines	VC	1784	Сент-Винсент и Гренадины
+Venezuela	VE	58	Венесуэла
+British Virgin Islands	VG	1284	Британские Виргинские острова
+US Virgin Islands	VI	1340	Американские Виргинские острова
+Vietnam	VN	84	Вьетнам
+Vanuatu	VU	678	Вануату
+Wallis & Futuna	WF	681	Уоллис и Футуна
+Samoa	WS	685	Самоа
+Kosovo	XK	383	Косово
+Yemen	YE	967	Йемен
+South Africa	ZA	27	Южно-Африканская Республика
+Zambia	ZM	260	Замбия
+Zimbabwe	ZW	263	Зимбабве

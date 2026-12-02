@@ -21,8 +21,15 @@ Copyright (c) 2021 Lonami <gh@lonami.dev>. Полный текст MIT:
 
 Telegram Desktop: Copyright (c) 2014-2026 The Telegram Desktop Authors.
 Референс опубликован под GPLv3 с исключением для OpenSSL. Его C++-исходники,
-графика, логотип, шрифты и ресурсы не включены в RustGram. Собственный Rust-код
+графика и логотип не включены в RustGram. Статический список 231 страны взят из
+`countries/countries_instance.cpp` (ревизия `56643aa011731ba8d51331133c068b581c370bad`,
+GPL-3.0-or-later); источник и авторство сохранены в `assets/countries.tsv`. Собственный Rust-код
 RustGram распространяется под GPL-3.0-only без этого исключения.
+
+Open Sans Regular и Semibold 3.003 включены из пакета Arch Linux `ttf-opensans`.
+Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/opensans).
+Лицензия SIL OFL 1.1: [assets/fonts/OFL.txt](assets/fonts/OFL.txt). Файлы шрифтов
+сохранены без изменений.
 
 Перед распространением бинарных сборок необходимо собрать полные тексты лицензий
 и уведомления всех реально включённых транзитивных компонентов для каждой

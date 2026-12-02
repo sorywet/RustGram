@@ -3,6 +3,7 @@
 
 mod auth;
 mod backend;
+mod countries;
 mod model;
 mod settings;
 mod storage;

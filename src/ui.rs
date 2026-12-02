@@ -28,6 +28,9 @@ pub struct RustGram {
     api_id: String,
     api_hash: Zeroizing<String>,
     phone: Zeroizing<String>,
+    calling_code: String,
+    country_iso: String,
+    country_search: String,
     code: Zeroizing<String>,
     password: Zeroizing<String>,
     dialogs: Vec<Dialog>,
@@ -63,12 +66,6 @@ impl RustGram {
             app.api_id = id;
             app.api_hash = Zeroizing::new(hash);
         }
-        #[cfg(feature = "telegram-test-api")]
-        if app.api_id.is_empty() && app.api_hash.is_empty() {
-            let credentials = Credentials::development();
-            app.api_id = credentials.api_id.to_string();
-            app.api_hash = credentials.api_hash;
-        }
         if let Ok(credentials) = Credentials::parse(&app.api_id, &app.api_hash) {
             app.intro = false;
             app.submit(Command::Connect(credentials));
@@ -90,6 +87,9 @@ impl RustGram {
             api_id: String::new(),
             api_hash: Zeroizing::new(String::new()),
             phone: Zeroizing::new(String::new()),
+            calling_code: "+7".into(),
+            country_iso: "RU".into(),
+            country_search: String::new(),
             code: Zeroizing::new(String::new()),
             password: Zeroizing::new(String::new()),
             dialogs: Vec::new(),
@@ -412,6 +412,55 @@ mod tests {
         assert_eq!(app.pending, 0);
         assert!(app.stage == Stage::Setup);
         assert_eq!(app.drafts[&peer.id], "Сохранить");
+    }
+
+    #[test]
+    fn phone_navigation_stays_visible_and_primary_label_is_centered() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        app.intro = false;
+        app.focus_login = true;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let mut warmup = context.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.login(ui));
+            });
+            warmup.textures_delta.clear();
+        }
+        let mut output = context.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.login(ui));
+        });
+        output.textures_delta.clear();
+        let find = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(shape) if shape.galley.text() == text => {
+                        let rect = egui::Rect::from_min_size(shape.pos, shape.galley.size());
+                        assert!(
+                            clipped.clip_rect.contains_rect(rect),
+                            "{text} clipped: {:?}, rect {:?}",
+                            clipped.clip_rect,
+                            rect
+                        );
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing text: {text}"))
+        };
+        let settings = find("НАСТРОЙКИ");
+        assert!(settings.top() >= 0.0 && settings.bottom() < 64.0);
+        assert!((find("Далее").center().x - 520.0).abs() < 2.0);
+        assert!((find("Ваш номер телефона").left() - 370.0).abs() < 2.0);
+        output.textures_delta.clear();
     }
 
     #[test]

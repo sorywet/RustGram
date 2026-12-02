@@ -25,7 +25,7 @@ impl LoginCode {
 
     pub fn show(&self, ui: &mut egui::Ui) {
         let modules = self.code.width() + 8;
-        let scale = (ui.available_width().min(256.0) / modules as f32)
+        let scale = (ui.available_width().min(180.0) / modules as f32)
             .floor()
             .max(1.0);
         let size = modules as f32 * scale;
