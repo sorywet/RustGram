@@ -799,9 +799,7 @@ impl RustGram {
                             peer,
                             direction: HistoryDirection::Around(anchor),
                         });
-                    } else if !self.historical {
-                        self.submit(Command::History { peer, before: None });
-                    } else if self.messages.is_empty() {
+                    } else if !self.historical || self.messages.is_empty() {
                         self.submit(Command::History { peer, before: None });
                     }
                 }
