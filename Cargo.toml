@@ -18,9 +18,11 @@ grammers-client = { version = "=0.12.0", default-features = false, features = ["
 grammers-mtsender = { version = "=0.12.0", features = ["proxy"] }
 grammers-session = "=0.12.0"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 md5 = "=0.8.1"
 qrcode = { version = "0.14.1", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }
+ring = "=0.17.14"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 url = "2.5"
 webpki-roots = "1"

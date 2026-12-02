@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Mutex,
+};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::aead;
 
 use super::*;
 
 const FILE: &str = "proxy";
 const PROXY_HEADER: &str = "RustGram proxy v2\n";
 const LEGACY_HEADER: &str = "RustGram proxy v1\n";
-const PROXY_MAX_SIZE: u64 = 32768;
+const PROXY_MAX_SIZE: u64 = 65536;
+const LEGACY_MAX_SIZE: usize = 32768;
+const ENCRYPTED_HEADER: &str = "RustGram proxy v3 encrypted\n";
+const PUBLIC_HEADER: &str = "RustGram proxy v3 public\n";
+const SERVICE: &str = "RustGram.ProxyVault.v3";
+static VAULT_LOCK: Mutex<()> = Mutex::new(());
 pub const MAX_PROFILES: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,11 +252,58 @@ fn valid_credential(value: &str) -> bool {
 }
 
 pub fn load_proxy() -> Result<ProxyProfiles> {
-    load_proxy_at(&config_dir()?)
+    let _guard = VAULT_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
+    load_proxy_at(&config_dir()?, &NativeVault)
 }
 
 pub fn save_proxy(profiles: &ProxyProfiles) -> Result<()> {
-    save_proxy_at(&config_dir()?, profiles)
+    let _guard = VAULT_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
+    save_proxy_at(&config_dir()?, profiles, &NativeVault)
+}
+
+trait Vault {
+    fn put(&self, id: &str, secret: &[u8]) -> Result<()>;
+    fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>>;
+    fn remove(&self, id: &str);
+}
+
+struct NativeVault;
+
+impl NativeVault {
+    fn entry(id: &str) -> Result<keyring::Entry> {
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        bail!("Системное хранилище недоступно на этой ОС.");
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        keyring::Entry::new(SERVICE, id)
+            .map_err(|_| anyhow::anyhow!("Не удалось открыть системное хранилище прокси."))
+    }
+}
+
+impl Vault for NativeVault {
+    fn put(&self, id: &str, secret: &[u8]) -> Result<()> {
+        Self::entry(id)?
+            .set_secret(secret)
+            .map_err(|_| anyhow::anyhow!("Не удалось сохранить ключ прокси в системном хранилище."))
+    }
+
+    fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+        Self::entry(id)?
+            .get_secret()
+            .map(Zeroizing::new)
+            .map_err(|_| {
+                anyhow::anyhow!("Разблокируйте системное хранилище: ключ прокси недоступен.")
+            })
+    }
+
+    fn remove(&self, id: &str) {
+        if let Ok(entry) = Self::entry(id) {
+            let _ = entry.delete_credential();
+        }
+    }
 }
 
 pub fn effective_proxy() -> Result<Option<ProxyConfig>> {
@@ -308,13 +366,13 @@ fn parse_profiles(content: &str) -> Result<ProxyProfiles> {
     Ok(result)
 }
 
-fn load_proxy_at(root: &Path) -> Result<ProxyProfiles> {
+fn read_proxy_file(root: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
     if !check_path(root, "Каталог настроек RustGram")? {
-        return Ok(ProxyProfiles::default());
+        return Ok(None);
     }
     let path = root.join(FILE);
     if !check_path(&path, "Файл прокси")? {
-        return Ok(ProxyProfiles::default());
+        return Ok(None);
     }
     if !path.is_file() {
         bail!("Файл прокси недоступен.");
@@ -332,45 +390,226 @@ fn load_proxy_at(root: &Path) -> Result<ProxyProfiles> {
     if bytes.len() as u64 > PROXY_MAX_SIZE {
         bail!("Файл прокси слишком большой.");
     }
-    parse_profiles(std::str::from_utf8(&bytes).context("Неверный формат файла прокси.")?)
+    Ok(Some(bytes))
 }
 
-fn save_proxy_at(root: &Path, profiles: &ProxyProfiles) -> Result<()> {
+fn has_credentials(profiles: &ProxyProfiles) -> bool {
+    profiles
+        .profiles
+        .iter()
+        .any(|config| !config.username.is_empty() || !config.password.is_empty())
+}
+
+fn serialize_profiles(profiles: &ProxyProfiles) -> Result<Zeroizing<Vec<u8>>> {
     profiles.validate()?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    bytes.extend_from_slice(PROXY_HEADER.as_bytes());
+    writeln!(&mut *bytes, "{}", u8::from(profiles.enabled))?;
+    writeln!(
+        &mut *bytes,
+        "{}",
+        profiles
+            .selected
+            .map_or_else(|| "-".into(), |index| index.to_string())
+    )?;
+    for config in &profiles.profiles {
+        bytes.extend_from_slice(config.endpoint()?.as_bytes());
+        bytes.push(b'\n');
+    }
+    if bytes.len() > LEGACY_MAX_SIZE {
+        bail!("Настройки прокси слишком велики.");
+    }
+    Ok(bytes)
+}
+
+fn encrypted_id(content: &str) -> Result<Option<&str>> {
+    let Some(body) = content.strip_prefix(ENCRYPTED_HEADER) else {
+        return Ok(None);
+    };
+    let id = body
+        .split('\n')
+        .next()
+        .context("Нет идентификатора ключа.")?;
+    if id.len() != 22
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        bail!("Неверный идентификатор ключа прокси.");
+    }
+    Ok(Some(id))
+}
+
+fn decode_v3(content: &str, vault: &impl Vault) -> Result<ProxyProfiles> {
+    if let Some(body) = content.strip_prefix(PUBLIC_HEADER) {
+        let profiles = parse_profiles(body)?;
+        if has_credentials(&profiles) {
+            bail!("Открытый файл v3 не должен содержать учётные данные.");
+        }
+        return Ok(profiles);
+    }
+    let id = encrypted_id(content)?.context("Неверный формат защищённых настроек.")?;
+    let body = content.strip_prefix(ENCRYPTED_HEADER).unwrap();
+    let mut lines = body
+        .strip_suffix('\n')
+        .context("Неверный формат защищённых настроек.")?
+        .split('\n');
+    let _ = lines.next();
+    let nonce = URL_SAFE_NO_PAD
+        .decode(lines.next().context("Нет nonce.")?)
+        .map_err(|_| anyhow::anyhow!("Неверный nonce."))?;
+    let nonce = aead::Nonce::try_assume_unique_for_key(&nonce)
+        .map_err(|_| anyhow::anyhow!("Неверный nonce."))?;
+    let mut ciphertext = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(lines.next().context("Нет шифртекста.")?)
+            .map_err(|_| anyhow::anyhow!("Неверный шифртекст."))?,
+    );
+    if lines.next().is_some() {
+        bail!("Лишние данные в защищённых настройках.");
+    }
+    let secret = vault.get(id)?;
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &secret)
+            .map_err(|_| anyhow::anyhow!("Неверный ключ прокси."))?,
+    );
+    let aad = format!("{ENCRYPTED_HEADER}{id}");
+    let plaintext = key
+        .open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut ciphertext)
+        .map_err(|_| anyhow::anyhow!("Защищённые настройки прокси повреждены или ключ неверен."))?;
+    parse_profiles(std::str::from_utf8(plaintext).context("Неверный формат защищённых настроек.")?)
+}
+
+fn load_proxy_at(root: &Path, vault: &impl Vault) -> Result<ProxyProfiles> {
+    let Some(bytes) = read_proxy_file(root)? else {
+        return Ok(ProxyProfiles::default());
+    };
+    let content = std::str::from_utf8(&bytes).context("Неверный формат файла прокси.")?;
+    if content.starts_with(ENCRYPTED_HEADER) || content.starts_with(PUBLIC_HEADER) {
+        return decode_v3(content, vault);
+    }
+    // A legacy profile is not used until its migration has succeeded.
+    let profiles = parse_profiles(content)?;
+    save_proxy_at(root, &profiles, vault)?;
+    Ok(profiles)
+}
+
+fn save_proxy_at(root: &Path, profiles: &ProxyProfiles, vault: &impl Vault) -> Result<()> {
+    let mut plaintext = serialize_profiles(profiles)?;
     ensure_private_dir(root)?;
     let path = root.join(FILE);
     check_path(&path, "Файл прокси")?;
+    let old = read_proxy_file(root)?;
+    let old_id = match old.as_ref() {
+        Some(bytes) => {
+            encrypted_id(std::str::from_utf8(bytes).context("Неверный формат файла прокси.")?)?
+                .map(str::to_owned)
+        }
+        None => None,
+    };
+    // Do not replace an inaccessible encrypted configuration with a fresh empty one.
+    if let Some(bytes) = &old
+        && old_id.is_some()
+    {
+        decode_v3(std::str::from_utf8(bytes)?, vault)?;
+    }
     let temp = root.join(format!(
         ".{FILE}.tmp-{}-{}",
         std::process::id(),
         TEMP_ID.fetch_add(1, Ordering::Relaxed)
     ));
-    let urls = profiles
-        .profiles
-        .iter()
-        .map(ProxyConfig::endpoint)
-        .collect::<Result<Vec<_>>>()?;
-    write_replace(&temp, &path, |file| {
-        file.write_all(PROXY_HEADER.as_bytes())?;
-        writeln!(file, "{}", u8::from(profiles.enabled))?;
-        writeln!(
-            file,
-            "{}",
-            profiles
-                .selected
-                .map_or_else(|| "-".into(), |index| index.to_string())
-        )?;
-        for url in &urls {
-            file.write_all(url.as_bytes())?;
-            file.write_all(b"\n")?;
+    let mut new_id = None;
+    let stored = if has_credentials(profiles) {
+        let mut random_id = [0; 16];
+        let mut nonce = [0; 12];
+        let mut secret = Zeroizing::new([0; 32]);
+        for bytes in [&mut random_id[..], &mut nonce[..], &mut secret[..]] {
+            getrandom::fill(bytes)
+                .map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
         }
-        Ok(())
-    })
+        let id = URL_SAFE_NO_PAD.encode(random_id);
+        let key = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &secret[..])
+                .map_err(|_| anyhow::anyhow!("Не удалось создать ключ прокси."))?,
+        );
+        let aad = format!("{ENCRYPTED_HEADER}{id}");
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad.as_bytes()),
+            &mut *plaintext,
+        )
+        .map_err(|_| anyhow::anyhow!("Не удалось зашифровать настройки прокси."))?;
+        vault.put(&id, &secret[..])?;
+        if !vault
+            .get(&id)
+            .is_ok_and(|saved| saved.as_slice() == &secret[..])
+        {
+            vault.remove(&id);
+            bail!("Системное хранилище не подтвердило сохранение ключа.");
+        }
+        let text = format!(
+            "{ENCRYPTED_HEADER}{id}\n{}\n{}\n",
+            URL_SAFE_NO_PAD.encode(nonce),
+            URL_SAFE_NO_PAD.encode(&*plaintext)
+        );
+        new_id = Some(id);
+        Zeroizing::new(text.into_bytes())
+    } else {
+        let mut bytes = Zeroizing::new(PUBLIC_HEADER.as_bytes().to_vec());
+        bytes.extend_from_slice(&plaintext);
+        bytes
+    };
+    let result = write_replace(&temp, &path, |file| file.write_all(&stored));
+    match result {
+        Ok(()) => {
+            if let Some(id) = old_id {
+                vault.remove(&id);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if let Some(id) = new_id {
+                vault.remove(&id);
+            }
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+    };
+
+    #[derive(Default)]
+    struct TestVault {
+        keys: RefCell<HashMap<String, Zeroizing<Vec<u8>>>>,
+        unavailable: Cell<bool>,
+    }
+
+    impl Vault for TestVault {
+        fn put(&self, id: &str, secret: &[u8]) -> Result<()> {
+            if self.unavailable.get() {
+                bail!("Хранилище недоступно.");
+            }
+            self.keys
+                .borrow_mut()
+                .insert(id.into(), Zeroizing::new(secret.to_vec()));
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+            if self.unavailable.get() {
+                bail!("Хранилище недоступно.");
+            }
+            self.keys.borrow().get(id).cloned().context("Нет ключа.")
+        }
+        fn remove(&self, id: &str) {
+            self.keys.borrow_mut().remove(id);
+        }
+    }
 
     #[test]
     fn socks5_validation_and_error_redaction() {
@@ -408,7 +647,8 @@ mod tests {
             std::process::id(),
             TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
-        assert!(!load_proxy_at(&root).unwrap().enabled);
+        let vault = TestVault::default();
+        assert!(!load_proxy_at(&root, &vault).unwrap().enabled);
         let mut profiles =
             parse_profiles("RustGram proxy v1\n1\nsocks5://user:pass@127.0.0.1:1080\n").unwrap();
         profiles.profiles.push(
@@ -416,17 +656,32 @@ mod tests {
                 .unwrap(),
         );
         profiles.selected = Some(1);
-        save_proxy_at(&root, &profiles).unwrap();
-        let saved = load_proxy_at(&root).unwrap();
+        save_proxy_at(&root, &profiles, &vault).unwrap();
+        let ciphertext = fs::read_to_string(root.join(FILE)).unwrap();
+        assert!(ciphertext.starts_with(ENCRYPTED_HEADER));
+        assert!(!ciphertext.contains("user:pass"));
+        assert_eq!(vault.keys.borrow().len(), 1);
+        vault.unavailable.set(true);
+        assert!(load_proxy_at(&root, &vault).is_err());
+        assert!(save_proxy_at(&root, &profiles, &vault).is_err());
+        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), ciphertext);
+        vault.unavailable.set(false);
+        let saved = load_proxy_at(&root, &vault).unwrap();
         assert_eq!(saved.profiles.len(), 2);
         assert_eq!(saved.active().unwrap().unwrap().host, "example.org");
         profiles.enabled = false;
-        save_proxy_at(&root, &profiles).unwrap();
-        assert!(load_proxy_at(&root).unwrap().active().unwrap().is_none());
+        save_proxy_at(&root, &profiles, &vault).unwrap();
+        assert!(
+            load_proxy_at(&root, &vault)
+                .unwrap()
+                .active()
+                .unwrap()
+                .is_none()
+        );
         profiles.enabled = true;
         profiles.selected = None;
-        assert!(save_proxy_at(&root, &profiles).is_err());
-        assert!(!load_proxy_at(&root).unwrap().enabled);
+        assert!(save_proxy_at(&root, &profiles, &vault).is_err());
+        assert!(!load_proxy_at(&root, &vault).unwrap().enabled);
         #[cfg(unix)]
         {
             assert_eq!(
@@ -434,17 +689,48 @@ mod tests {
                 0o600
             );
             fs::set_permissions(root.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(load_proxy_at(&root).is_err());
+            assert!(load_proxy_at(&root, &vault).is_err());
             use std::os::unix::fs::symlink;
             let path = root.join(FILE);
             let target = root.join("target");
             fs::write(&target, b"private").unwrap();
             fs::remove_file(&path).unwrap();
             symlink(&target, &path).unwrap();
-            assert!(load_proxy_at(&root).is_err());
-            assert!(save_proxy_at(&root, &profiles).is_err());
+            assert!(load_proxy_at(&root, &vault).is_err());
+            assert!(save_proxy_at(&root, &profiles, &vault).is_err());
             assert_eq!(fs::read(&target).unwrap(), b"private");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_migration_is_fail_closed_and_authenticated() {
+        let root = std::env::temp_dir().join(format!(
+            "rustgram-vault-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        ensure_private_dir(&root).unwrap();
+        let legacy = "RustGram proxy v1\n1\nsocks5://user:pass@127.0.0.1:1080\n";
+        write_replace(&root.join("tmp"), &root.join(FILE), |file| {
+            file.write_all(legacy.as_bytes())
+        })
+        .unwrap();
+        let vault = TestVault::default();
+        vault.unavailable.set(true);
+        assert!(load_proxy_at(&root, &vault).is_err());
+        assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), legacy);
+        vault.unavailable.set(false);
+        assert!(load_proxy_at(&root, &vault).unwrap().enabled);
+        let encrypted = fs::read_to_string(root.join(FILE)).unwrap();
+        assert!(encrypted.starts_with(ENCRYPTED_HEADER));
+        let mut lines: Vec<_> = encrypted.lines().map(str::to_owned).collect();
+        let mut data = URL_SAFE_NO_PAD.decode(&lines[3]).unwrap();
+        data[0] ^= 1;
+        lines[3] = URL_SAFE_NO_PAD.encode(data);
+        let tampered = format!("{}\n", lines.join("\n"));
+        assert!(decode_v3(&tampered, &vault).is_err());
+        assert!(decode_v3(&format!("{PUBLIC_HEADER}{legacy}"), &vault).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

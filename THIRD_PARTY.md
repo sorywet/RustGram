@@ -42,3 +42,5 @@ Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/ope
 - `tokio-rustls`, `rustls` и `webpki-roots`: TLS-транспорт HTTPS CONNECT и проверка сертификатов (лицензии MIT/Apache-2.0/ISC согласно метаданным соответствующих crates).
 
 - `md5`: контрольная сумма файлов в Telegram InputFile (MIT), не криптографическая защита.
+
+- `keyring` (MIT OR Apache-2.0) и `ring` (ISC/Apache-2.0 и связанные уведомления): системное хранилище ключей и AES-GCM для настроек прокси.

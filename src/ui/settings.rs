@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) struct ProxyEditor {
+    locked: bool,
     profiles: crate::settings::ProxyProfiles,
     link: Zeroizing<String>,
 }
@@ -57,6 +58,7 @@ impl RustGram {
 
 impl RustGram {
     pub(super) fn open_proxy_settings(&mut self) {
+        let mut locked = false;
         let config = match crate::settings::load_proxy() {
             Ok(config) => {
                 self.proxy_error = None;
@@ -64,10 +66,12 @@ impl RustGram {
             }
             Err(error) => {
                 self.proxy_error = Some(error.to_string());
+                locked = true;
                 crate::settings::ProxyProfiles::default()
             }
         };
         self.proxy_dialog = Some(ProxyEditor {
+            locked,
             profiles: config,
             link: Zeroizing::new(String::new()),
         });
@@ -143,7 +147,7 @@ impl RustGram {
                 if overridden {
                     ui.label("Прокси задан переменной RUSTGRAM_PROXY. Уберите её при запуске.");
                 }
-                ui.add_enabled_ui(!overridden && self.pending == 0, |ui| {
+                ui.add_enabled_ui(!overridden && !editor.locked && self.pending == 0, |ui| {
                     let profiles = &mut editor.profiles;
                     ui.checkbox(&mut profiles.enabled, "Использовать прокси");
                     egui::ScrollArea::vertical()
@@ -285,6 +289,9 @@ impl RustGram {
                         }
                     }
                 });
+                if editor.locked {
+                    ui.weak("Сохранение заблокировано, пока старые настройки недоступны. Разблокируйте хранилище и заново откройте настройки.");
+                }
                 if let Some(error) = &self.proxy_error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
