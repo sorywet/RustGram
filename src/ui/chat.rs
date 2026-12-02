@@ -112,6 +112,13 @@ impl RustGram {
         });
         egui::Panel::bottom("composer").show(ui, |ui| self.composer(ui, peer));
         let mut read = None;
+        let background = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(14, 22, 33)
+        } else {
+            egui::Color32::from_rgb(218, 228, 213)
+        };
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, background);
         egui::ScrollArea::vertical()
             .id_salt(("messages", peer.id))
             .stick_to_bottom(true)
@@ -131,19 +138,9 @@ impl RustGram {
                         before: self.messages.first().map(|message| message.id),
                     });
                 }
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for message in &self.messages {
-                    ui.separator();
-                    let sender = if message.outgoing {
-                        "Вы"
-                    } else {
-                        &message.sender
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(sender).strong());
-                        ui.weak(&message.date);
-                    });
-                    let response = ui.add(egui::Label::new(&message.text).wrap().selectable(true));
-                    if ui.is_rect_visible(response.rect) {
+                    if message_bubble(ui, message) {
                         read = Some(message.id);
                     }
                 }
@@ -162,4 +159,61 @@ impl RustGram {
             self.read = Some((peer.id, max_id));
         }
     }
+}
+
+// Layout reference: Telegram Desktop, Telegram/SourceFiles/ui/chat/chat.style.
+// Keep the original timestamp and selectable text; delivery status is not yet available.
+fn message_bubble(ui: &mut egui::Ui, message: &ChatMessage) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let fill = match (dark, message.outgoing) {
+        (true, true) => egui::Color32::from_rgb(43, 82, 120),
+        (true, false) => egui::Color32::from_rgb(24, 37, 51),
+        (false, true) => egui::Color32::from_rgb(238, 255, 222),
+        (false, false) => egui::Color32::WHITE,
+    };
+    let text_color = if dark {
+        egui::Color32::from_rgb(245, 245, 245)
+    } else {
+        egui::Color32::from_rgb(24, 24, 24)
+    };
+    let date_color = if dark {
+        egui::Color32::from_rgb(184, 203, 220)
+    } else {
+        egui::Color32::from_rgb(83, 105, 88)
+    };
+    let align = if message.outgoing {
+        egui::Align::Max
+    } else {
+        egui::Align::Min
+    };
+    let width = (ui.available_width() - 34.0).clamp(1.0, 408.0);
+    ui.with_layout(egui::Layout::top_down(align), |ui| {
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(11, 8))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_max_width(width);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    if !message.outgoing {
+                        ui.label(
+                            RichText::new(&message.sender)
+                                .strong()
+                                .color(text_color),
+                        );
+                    }
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(&message.text).color(text_color))
+                            .wrap()
+                            .selectable(true),
+                    );
+                    ui.label(RichText::new(&message.date).size(11.0).color(date_color));
+                    ui.is_rect_visible(response.rect)
+                })
+                .inner
+            })
+            .inner
+    })
+    .inner
 }
