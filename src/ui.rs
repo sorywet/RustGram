@@ -22,6 +22,13 @@ struct AttachmentDraft {
     photo: bool,
 }
 
+struct ForwardDraft {
+    source: PeerRef,
+    id: i32,
+    query: String,
+    destination: Option<PeerRef>,
+}
+
 struct EditDraft {
     id: i32,
     original: String,
@@ -74,6 +81,7 @@ pub struct RustGram {
     reply_targets: HashMap<PeerId, i32>,
     edits: HashMap<PeerId, EditDraft>,
     delete_confirmation: Option<(PeerId, i32)>,
+    forward_draft: Option<ForwardDraft>,
     dirty: bool,
     dialogs_dirty: bool,
     reload_history: bool,
@@ -161,6 +169,7 @@ impl RustGram {
             reply_targets: HashMap::new(),
             edits: HashMap::new(),
             delete_confirmation: None,
+            forward_draft: None,
             dirty: false,
             dialogs_dirty: false,
             reload_history: false,
@@ -381,7 +390,16 @@ impl RustGram {
                     self.edits.remove(&peer);
                 }
             }
+            Event::Forwarded { peer, id } => {
+                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.id == id) {
+                    self.forward_draft = None;
+                }
+                self.notice = Some("Сообщение переслано.".into());
+            }
             Event::Deleted { peer, id } => {
+                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.id == id) {
+                    self.forward_draft = None;
+                }
                 self.previews.remove(&(peer, id));
                 if self.selected.is_some_and(|selected| selected.id == peer) {
                     self.messages.retain(|message| message.id != id);
@@ -424,6 +442,9 @@ impl RustGram {
                     }
                     None => peer.kind() != PeerKind::Channel,
                 };
+                if self.forward_draft.as_ref().is_some_and(|draft| matches_peer(draft.source.id) && ids.contains(&draft.id)) {
+                    self.forward_draft = None;
+                }
                 self.previews
                     .retain(|(peer, id), _| !matches_peer(*peer) || !ids.contains(id));
                 self.reply_targets
@@ -471,6 +492,7 @@ impl RustGram {
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.forward_draft = None;
                 self.read = None;
                 self.read_in_flight = None;
                 self.read_retry_after = None;
@@ -639,6 +661,9 @@ impl eframe::App for RustGram {
         if self.proxy_dialog.is_some() {
             self.proxy_settings(ui.ctx());
         }
+        if self.stage == Stage::Ready && self.forward_draft.is_some() {
+            self.forward_window(ui.ctx());
+        }
     }
 }
 
@@ -667,6 +692,10 @@ mod tests {
             can_delete: false,
             can_download: false,
             can_preview: false,
+            can_forward: true,
+            forwarded: false,
+            pinned: false,
+            reactions: Vec::new(),
         }
     }
 
@@ -814,6 +843,28 @@ mod tests {
         });
         assert_eq!(app.messages[0].id, 8);
         assert!(app.historical && !app.dirty);
+    }
+
+    #[test]
+    fn forwarded_confirmation_does_not_clear_message_drafts() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let source = test_peer(1);
+        let destination = test_peer(2);
+        app.drafts.insert(source.id, "Черновик".into());
+        app.drafts.insert(destination.id, "Другой черновик".into());
+        app.forward_draft = Some(ForwardDraft {
+            source,
+            id: 8,
+            query: String::new(),
+            destination: Some(destination),
+        });
+        app.apply_event(Event::Forwarded { peer: destination.id, id: 8 });
+        assert!(app.forward_draft.is_some());
+        app.apply_event(Event::Forwarded { peer: source.id, id: 8 });
+        assert!(app.forward_draft.is_none());
+        assert_eq!(app.drafts[&source.id], "Черновик");
+        assert_eq!(app.drafts[&destination.id], "Другой черновик");
     }
 
     #[test]

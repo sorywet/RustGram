@@ -157,6 +157,55 @@ pub struct ChatMessage {
     pub can_delete: bool,
     pub can_download: bool,
     pub can_preview: bool,
+    pub can_forward: bool,
+    pub forwarded: bool,
+    pub pinned: bool,
+    pub reactions: Vec<ReactionSummary>,
+}
+
+pub struct ReactionSummary {
+    pub label: String,
+    pub count: i32,
+    pub chosen: bool,
+}
+
+pub const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "🔥", "🥰", "👏", "😁", "😢"];
+
+pub fn can_forward(message: &Message) -> bool {
+    let tl::enums::Message::Message(raw) = &message.raw else {
+        return false;
+    };
+    if raw.noforwards || raw.ttl_period.is_some() {
+        return false;
+    }
+    match message.media() {
+        Some(Media::Photo(photo)) => photo.ttl_seconds().is_none(),
+        Some(Media::Document(document)) => document.raw.ttl_seconds.is_none(),
+        _ => can_reply(message),
+    }
+}
+
+fn reaction_summary(message: &Message) -> Vec<ReactionSummary> {
+    let tl::enums::Message::Message(raw) = &message.raw else {
+        return Vec::new();
+    };
+    let Some(tl::enums::MessageReactions::Reactions(reactions)) = &raw.reactions else {
+        return Vec::new();
+    };
+    reactions.results.iter().filter_map(|entry| {
+        let tl::enums::ReactionCount::Count(entry) = entry;
+        let label = match &entry.reaction {
+            tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
+            tl::enums::Reaction::CustomEmoji(_) => "Эмодзи".into(),
+            tl::enums::Reaction::Paid => "⭐".into(),
+            _ => return None,
+        };
+        Some(ReactionSummary {
+            label,
+            count: entry.count,
+            chosen: entry.chosen_order.is_some(),
+        })
+    }).collect()
 }
 
 pub fn downloadable_media(message: &Message) -> Option<Media> {
@@ -237,6 +286,10 @@ impl From<&Message> for ChatMessage {
             can_delete: message.outgoing() && can_reply(message),
             can_download: downloadable_media(message).is_some(),
             can_preview: matches!(downloadable_media(message), Some(Media::Photo(_))),
+            can_forward: can_forward(message),
+            forwarded: message.forward_header().is_some(),
+            pinned: message.pinned(),
+            reactions: reaction_summary(message),
         }
     }
 }
@@ -296,6 +349,21 @@ pub enum Command {
         peer: PeerRef,
         id: i32,
         cancel: tokio::sync::oneshot::Receiver<()>,
+    },
+    Forward {
+        peer: PeerRef,
+        id: i32,
+        destination: PeerRef,
+    },
+    React {
+        peer: PeerRef,
+        id: i32,
+        emoji: Option<&'static str>,
+    },
+    PinMessage {
+        peer: PeerRef,
+        id: i32,
+        pinned: bool,
     },
     Edit {
         peer: PeerRef,
@@ -369,6 +437,10 @@ pub enum Event {
         id: i32,
     },
     Deleted {
+        peer: PeerId,
+        id: i32,
+    },
+    Forwarded {
         peer: PeerId,
         id: i32,
     },

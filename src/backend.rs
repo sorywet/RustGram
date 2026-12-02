@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use eframe::egui;
 use grammers_client::{
     Client,
-    message::{InputMessage, Message},
+    message::{InputMessage, InputReactions, Message},
     update::Update,
 };
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, UpdatesConfiguration};
@@ -424,6 +424,25 @@ async fn message_in_peer(client: &Client, peer: PeerRef, id: i32) -> Result<Mess
         .context("Сообщение больше недоступно в этом чате.")
 }
 
+async fn refresh_message(
+    client: &Client,
+    peer: PeerRef,
+    id: i32,
+    events: &Emitter,
+) -> Result<()> {
+    match message_in_peer(client, peer, id).await {
+        Ok(message) => events.emit(Event::MessageUpdated {
+            peer: peer.id,
+            message: ChatMessage::from(&message),
+            edited: true,
+        }).await,
+        Err(_) => {
+            events.emit(Event::Changed).await?;
+            events.emit(Event::Error("Действие подтверждено, но не удалось обновить сообщение. Обновите историю.".into())).await
+        }
+    }
+}
+
 async fn execute(
     client: &Client,
     command: Command,
@@ -482,6 +501,9 @@ async fn execute(
         | Command::SendFile { peer, .. }
         | Command::Download { peer, .. }
         | Command::PreviewPhoto { peer, .. }
+        | Command::Forward { peer, .. }
+        | Command::React { peer, .. }
+        | Command::PinMessage { peer, .. }
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
         | Command::Search { peer, .. }
@@ -637,6 +659,48 @@ async fn execute(
                 Some(path) => events.emit(Event::Downloaded { path: path? }).await?,
                 None => events.emit(Event::DownloadCancelled).await?,
             }
+        }
+        Command::Forward { id, destination, .. } => {
+            let destination = *peers.get(&destination.id).context("Чат назначения недоступен.")?;
+            let source = message_in_peer(client, peer, id).await?;
+            if !can_forward(&source) {
+                bail!("Это сообщение нельзя пересылать.");
+            }
+            let forwarded = request(client.forward_messages(destination, &[id], peer))
+                .await
+                .context("Пересылка не подтверждена. Проверьте чат назначения перед повтором.")?;
+            let message = forwarded.into_iter().flatten().next()
+                .context("Telegram не вернул пересланное сообщение. Проверьте чат назначения.")?;
+            events.emit(Event::Forwarded { peer: peer.id, id }).await?;
+            events.emit(Event::MessageUpdated {
+                peer: destination.id,
+                message: ChatMessage::from(&message),
+                edited: false,
+            }).await?;
+        }
+        Command::React { id, emoji, .. } => {
+            let target = message_in_peer(client, peer, id).await?;
+            if !can_reply(&target) {
+                bail!("Реакции недоступны для этого сообщения.");
+            }
+            let reactions = match emoji {
+                Some(emoji) if QUICK_REACTIONS.contains(&emoji) => InputReactions::emoticon(emoji),
+                Some(_) => bail!("Недоступная реакция."),
+                None => InputReactions::remove(),
+            };
+            request(target.react(reactions)).await?;
+            refresh_message(client, peer, id, events).await?;
+        }
+        Command::PinMessage { id, pinned, .. } => {
+            let target = message_in_peer(client, peer, id).await?;
+            if target.pinned() != pinned {
+                if pinned {
+                    request(client.pin_message(peer, id)).await?;
+                } else {
+                    request(client.unpin_message(peer, id)).await?;
+                }
+            }
+            refresh_message(client, peer, id, events).await?;
         }
         Command::Edit {
             id, original, text, ..

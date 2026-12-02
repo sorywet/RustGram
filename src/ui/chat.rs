@@ -302,6 +302,50 @@ impl RustGram {
         });
     }
 
+    pub(super) fn forward_window(&mut self, context: &egui::Context) {
+        let Some(mut draft) = self.forward_draft.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut send = false;
+        egui::Window::new("Переслать сообщение")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(340.0)
+            .show(context, |ui| {
+                ui.add_enabled_ui(self.pending == 0, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut draft.query).hint_text("Поиск чата"));
+                    let query = draft.query.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        for dialog in &self.dialogs {
+                            if !dialog.can_write || !dialog.title.to_lowercase().contains(query.as_str()) {
+                                continue;
+                            }
+                            if ui.selectable_label(
+                                draft.destination.is_some_and(|destination| destination.id == dialog.peer.id),
+                                &dialog.title,
+                            ).clicked() {
+                                draft.destination = Some(dialog.peer);
+                            }
+                        }
+                    });
+                    if let Some(destination) = draft.destination
+                        && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.peer.id == destination.id && dialog.can_write)
+                    {
+                        ui.label(format!("Получатель: {}", dialog.title));
+                        send = ui.button("Переслать").clicked();
+                    }
+                });
+            });
+        if send && let Some(destination) = draft.destination {
+            self.error = None;
+            self.submit(Command::Forward { peer: draft.source, id: draft.id, destination });
+        }
+        if open || self.pending != 0 {
+            self.forward_draft = Some(draft);
+        }
+    }
+
     fn global_search_view(&mut self, ui: &mut egui::Ui) {
         let Some((_, hits)) = &self.global_results else {
             ui.label("Поиск сообщений во всех чатах");
@@ -547,6 +591,22 @@ impl RustGram {
                 MessageAction::Delete => {
                     self.delete_confirmation = Some((peer.id, id));
                 }
+                MessageAction::Forward => {
+                    self.forward_draft = Some(ForwardDraft {
+                        source: peer,
+                        id,
+                        query: String::new(),
+                        destination: None,
+                    });
+                }
+                MessageAction::React(emoji) => {
+                    self.error = None;
+                    self.submit(Command::React { peer, id, emoji });
+                }
+                MessageAction::Pin(pinned) => {
+                    self.error = None;
+                    self.submit(Command::PinMessage { peer, id, pinned });
+                }
                 MessageAction::Preview => {
                     self.error = None;
                     let (cancel, receiver) = tokio::sync::oneshot::channel();
@@ -768,6 +828,9 @@ enum MessageAction {
     Delete,
     Download,
     Preview,
+    Forward,
+    React(Option<&'static str>),
+    Pin(bool),
 }
 
 // Layout reference: Telegram Desktop, Telegram/SourceFiles/ui/chat/chat.style.
@@ -813,6 +876,12 @@ fn message_bubble(
                         let sender = RichText::new(&message.sender).strong();
                         ui.label(sender.color(text_color));
                     }
+                    if message.forwarded {
+                        ui.label(RichText::new("Пересланное сообщение").color(date_color).size(12.0));
+                    }
+                    if message.pinned {
+                        ui.label(RichText::new("Закреплено").color(date_color).size(12.0));
+                    }
                     if let Some(id) = message.reply_to {
                         ui.label(
                             RichText::new(format!("Ответ на сообщение №{id}"))
@@ -836,6 +905,36 @@ fn message_bubble(
                         {
                             action = Some(MessageAction::Reply);
                             ui.close();
+                        }
+                        if message.can_forward
+                            && ui.add_enabled(actions_enabled, egui::Button::new("Переслать")).clicked()
+                        {
+                            action = Some(MessageAction::Forward);
+                            ui.close();
+                        }
+                        if message.can_reply && ui.add_enabled(
+                            actions_enabled,
+                            egui::Button::new(if message.pinned { "Открепить сообщение" } else { "Закрепить сообщение" }),
+                        ).clicked() {
+                            action = Some(MessageAction::Pin(!message.pinned));
+                            ui.close();
+                        }
+                        if message.can_reply {
+                            ui.add_enabled_ui(actions_enabled, |ui| {
+                                ui.label("Поставить одну реакцию");
+                                ui.horizontal_wrapped(|ui| {
+                                    for &emoji in QUICK_REACTIONS {
+                                        if ui.button(emoji).clicked() {
+                                            action = Some(MessageAction::React(Some(emoji)));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                                if ui.button("Убрать мои реакции").clicked() {
+                                    action = Some(MessageAction::React(None));
+                                    ui.close();
+                                }
+                            });
                         }
                         if message.can_edit
                             && ui
@@ -875,6 +974,14 @@ fn message_bubble(
                             .clicked()
                     {
                         action = Some(MessageAction::Download);
+                    }
+                    if !message.reactions.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for reaction in &message.reactions {
+                                let color = if reaction.chosen { theme::ACCENT } else { date_color };
+                                ui.label(RichText::new(format!("{} {}", reaction.label, reaction.count)).color(color));
+                            }
+                        });
                     }
                     let date = if message.edited {
                         format!("изменено · {}", message.date)
