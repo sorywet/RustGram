@@ -6,6 +6,16 @@ pub(super) struct ProxyEditor {
     link: Zeroizing<String>,
 }
 
+pub(super) struct ProxyProbe {
+    label: String,
+    receiver: crate::backend::ProxyProbeReceiver,
+}
+
+pub(super) struct ProxyProbeResult {
+    label: String,
+    result: Result<u128, String>,
+}
+
 impl RustGram {
     pub(super) fn api_settings(&mut self, context: &egui::Context) {
         let mut open = true;
@@ -76,6 +86,25 @@ impl RustGram {
         let Some(mut editor) = self.proxy_dialog.take() else {
             return;
         };
+        if let Some(mut probe) = self.proxy_probe.take() {
+            use tokio::sync::oneshot::error::TryRecvError;
+            match probe.receiver.try_recv() {
+                Ok(result) => {
+                    self.proxy_probe_result = Some(ProxyProbeResult {
+                        label: probe.label,
+                        result,
+                    });
+                }
+                Err(TryRecvError::Empty) => self.proxy_probe = Some(probe),
+                Err(TryRecvError::Closed) => {
+                    self.proxy_probe_result = Some(ProxyProbeResult {
+                        label: probe.label,
+                        result: Err("Проверка прервана.".into()),
+                    });
+                }
+            }
+        }
+        let api_id = self.api_id.trim().parse::<i32>().ok().filter(|id| *id > 0);
         let mut open = true;
         let mut saved = false;
         let overridden = std::env::var_os("RUSTGRAM_PROXY").is_some();
@@ -90,6 +119,23 @@ impl RustGram {
                     ui.label(format!("Последняя проверка: {mode}, {elapsed_ms} мс"));
                 } else {
                     ui.weak("MTProto-соединение ещё не подтверждено.");
+                }
+                if let Some(probe) = &self.proxy_probe {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Проверка: {}", probe.label));
+                    });
+                }
+                if let Some(probe) = &self.proxy_probe_result {
+                    ui.label(format!("Последний тест введённых параметров: {}", probe.label));
+                    match &probe.result {
+                        Ok(ms) => {
+                            ui.label(format!("Telegram ответил через прокси за {ms} мс."));
+                        }
+                        Err(error) => {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                    }
                 }
                 if overridden {
                     ui.label("Прокси задан переменной RUSTGRAM_PROXY. Уберите её при запуске.");
@@ -182,6 +228,33 @@ impl RustGram {
                         let label = ui.label("Пароль (необязательно)");
                         ui.add(egui::TextEdit::singleline(&mut *config.password).password(true))
                             .labelled_by(label.id);
+                        if ui
+                            .add_enabled(
+                                self.proxy_probe.is_none() && api_id.is_some(),
+                                egui::Button::new("Проверить подключение"),
+                            )
+                            .clicked()
+                            && let Some(api_id) = api_id
+                        {
+                            match config.endpoint().and_then(|_| config.address()) {
+                                Ok(address) => {
+                                    self.proxy_error = None;
+                                    self.proxy_probe_result = None;
+                                    self.proxy_probe = Some(ProxyProbe {
+                                        label: format!("{}: {address}", config.kind.label()),
+                                        receiver: Backend::probe_proxy(
+                                            config.clone(),
+                                            api_id,
+                                            context.clone(),
+                                        ),
+                                    });
+                                }
+                                Err(error) => self.proxy_error = Some(error.to_string()),
+                            }
+                        }
+                        if api_id.is_none() {
+                            ui.weak("Для проверки укажите API ID приложения.");
+                        }
                     }
                     ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
                     if profiles

@@ -19,7 +19,7 @@ use grammers_client::{
 };
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, UpdatesConfiguration};
 use grammers_session::{
-    storages::SqliteSession,
+    storages::{MemorySession, SqliteSession},
     types::{PeerId, PeerRef},
 };
 use tokio::sync::mpsc;
@@ -58,7 +58,66 @@ where
         .map_err(Into::into)
 }
 
+pub type ProxyProbeReceiver = tokio::sync::oneshot::Receiver<Result<u128, String>>;
+
+async fn probe_transport(config: crate::settings::ProxyConfig, api_id: i32) -> Result<u128> {
+    let started = std::time::Instant::now();
+    let transport = proxy::TransportProxy::prepare(Some(config)).await?;
+    let SenderPool {
+        runner,
+        handle,
+        updates: _updates,
+    } = SenderPool::with_configuration(
+        Arc::new(MemorySession::default()),
+        api_id,
+        ConnectionParams {
+            retry_policy: Box::new(NoRetries),
+            proxy_url: transport.url(),
+            ..Default::default()
+        },
+    );
+    let client = Client::new(handle.clone());
+    let mut task = tokio::spawn(runner.run());
+    let result = request(client.is_authorized())
+        .await
+        .map(|_| started.elapsed().as_millis());
+    handle.quit();
+    if tokio::time::timeout(Duration::from_secs(2), &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    result
+}
+
 impl Backend {
+    pub fn probe_proxy(
+        config: crate::settings::ProxyConfig,
+        api_id: i32,
+        context: egui::Context,
+    ) -> ProxyProbeReceiver {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(probe_transport(config, api_id))
+            }))
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                "Нет ответа Telegram через этот прокси. Проверьте адрес, порт и авторизацию."
+                    .to_owned()
+            });
+            let _ = sender.send(result);
+            context.request_repaint();
+        });
+        receiver
+    }
+
     pub fn spawn(context: egui::Context) -> Self {
         let (sender, commands) = mpsc::channel(16);
         let (events, receiver) = mpsc::channel(32);
