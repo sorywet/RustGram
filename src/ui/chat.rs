@@ -316,21 +316,33 @@ impl RustGram {
                 ui.add_enabled_ui(self.pending == 0, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut draft.query).hint_text("Поиск чата"));
                     let query = draft.query.trim().to_lowercase();
-                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                        for dialog in &self.dialogs {
-                            if !dialog.can_write || !dialog.title.to_lowercase().contains(query.as_str()) {
-                                continue;
+                    egui::ScrollArea::vertical()
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            for dialog in &self.dialogs {
+                                if !dialog.can_write
+                                    || !dialog.title.to_lowercase().contains(query.as_str())
+                                {
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_label(
+                                        draft.destination.is_some_and(|destination| {
+                                            destination.id == dialog.peer.id
+                                        }),
+                                        &dialog.title,
+                                    )
+                                    .clicked()
+                                {
+                                    draft.destination = Some(dialog.peer);
+                                }
                             }
-                            if ui.selectable_label(
-                                draft.destination.is_some_and(|destination| destination.id == dialog.peer.id),
-                                &dialog.title,
-                            ).clicked() {
-                                draft.destination = Some(dialog.peer);
-                            }
-                        }
-                    });
+                        });
                     if let Some(destination) = draft.destination
-                        && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.peer.id == destination.id && dialog.can_write)
+                        && let Some(dialog) = self
+                            .dialogs
+                            .iter()
+                            .find(|dialog| dialog.peer.id == destination.id && dialog.can_write)
                     {
                         ui.label(format!("Получатель: {}", dialog.title));
                         send = ui.button("Переслать").clicked();
@@ -339,7 +351,11 @@ impl RustGram {
             });
         if send && let Some(destination) = draft.destination {
             self.error = None;
-            self.submit(Command::Forward { peer: draft.source, id: draft.id, destination });
+            self.submit(Command::Forward {
+                peer: draft.source,
+                id: draft.id,
+                destination,
+            });
         }
         if open || self.pending != 0 {
             self.forward_draft = Some(draft);
@@ -877,7 +893,11 @@ fn message_bubble(
                         ui.label(sender.color(text_color));
                     }
                     if message.forwarded {
-                        ui.label(RichText::new("Пересланное сообщение").color(date_color).size(12.0));
+                        ui.label(
+                            RichText::new("Пересланное сообщение")
+                                .color(date_color)
+                                .size(12.0),
+                        );
                     }
                     if message.pinned {
                         ui.label(RichText::new("Закреплено").color(date_color).size(12.0));
@@ -907,15 +927,25 @@ fn message_bubble(
                             ui.close();
                         }
                         if message.can_forward
-                            && ui.add_enabled(actions_enabled, egui::Button::new("Переслать")).clicked()
+                            && ui
+                                .add_enabled(actions_enabled, egui::Button::new("Переслать"))
+                                .clicked()
                         {
                             action = Some(MessageAction::Forward);
                             ui.close();
                         }
-                        if message.can_reply && ui.add_enabled(
-                            actions_enabled,
-                            egui::Button::new(if message.pinned { "Открепить сообщение" } else { "Закрепить сообщение" }),
-                        ).clicked() {
+                        if message.can_reply
+                            && ui
+                                .add_enabled(
+                                    actions_enabled,
+                                    egui::Button::new(if message.pinned {
+                                        "Открепить сообщение"
+                                    } else {
+                                        "Закрепить сообщение"
+                                    }),
+                                )
+                                .clicked()
+                        {
                             action = Some(MessageAction::Pin(!message.pinned));
                             ui.close();
                         }
@@ -978,8 +1008,15 @@ fn message_bubble(
                     if !message.reactions.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             for reaction in &message.reactions {
-                                let color = if reaction.chosen { theme::ACCENT } else { date_color };
-                                ui.label(RichText::new(format!("{} {}", reaction.label, reaction.count)).color(color));
+                                let color = if reaction.chosen {
+                                    theme::ACCENT
+                                } else {
+                                    date_color
+                                };
+                                ui.label(
+                                    RichText::new(format!("{} {}", reaction.label, reaction.count))
+                                        .color(color),
+                                );
                             }
                         });
                     }

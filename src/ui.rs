@@ -391,13 +391,21 @@ impl RustGram {
                 }
             }
             Event::Forwarded { peer, id } => {
-                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.id == id) {
+                if self
+                    .forward_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.source.id == peer && draft.id == id)
+                {
                     self.forward_draft = None;
                 }
                 self.notice = Some("Сообщение переслано.".into());
             }
             Event::Deleted { peer, id } => {
-                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.id == id) {
+                if self
+                    .forward_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.source.id == peer && draft.id == id)
+                {
                     self.forward_draft = None;
                 }
                 self.previews.remove(&(peer, id));
@@ -442,7 +450,11 @@ impl RustGram {
                     }
                     None => peer.kind() != PeerKind::Channel,
                 };
-                if self.forward_draft.as_ref().is_some_and(|draft| matches_peer(draft.source.id) && ids.contains(&draft.id)) {
+                if self
+                    .forward_draft
+                    .as_ref()
+                    .is_some_and(|draft| matches_peer(draft.source.id) && ids.contains(&draft.id))
+                {
                     self.forward_draft = None;
                 }
                 self.previews
@@ -859,9 +871,15 @@ mod tests {
             query: String::new(),
             destination: Some(destination),
         });
-        app.apply_event(Event::Forwarded { peer: destination.id, id: 8 });
+        app.apply_event(Event::Forwarded {
+            peer: destination.id,
+            id: 8,
+        });
         assert!(app.forward_draft.is_some());
-        app.apply_event(Event::Forwarded { peer: source.id, id: 8 });
+        app.apply_event(Event::Forwarded {
+            peer: source.id,
+            id: 8,
+        });
         assert!(app.forward_draft.is_none());
         assert_eq!(app.drafts[&source.id], "Черновик");
         assert_eq!(app.drafts[&destination.id], "Другой черновик");

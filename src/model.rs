@@ -192,20 +192,24 @@ fn reaction_summary(message: &Message) -> Vec<ReactionSummary> {
     let Some(tl::enums::MessageReactions::Reactions(reactions)) = &raw.reactions else {
         return Vec::new();
     };
-    reactions.results.iter().filter_map(|entry| {
-        let tl::enums::ReactionCount::Count(entry) = entry;
-        let label = match &entry.reaction {
-            tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
-            tl::enums::Reaction::CustomEmoji(_) => "Эмодзи".into(),
-            tl::enums::Reaction::Paid => "⭐".into(),
-            _ => return None,
-        };
-        Some(ReactionSummary {
-            label,
-            count: entry.count,
-            chosen: entry.chosen_order.is_some(),
+    reactions
+        .results
+        .iter()
+        .filter_map(|entry| {
+            let tl::enums::ReactionCount::Count(entry) = entry;
+            let label = match &entry.reaction {
+                tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
+                tl::enums::Reaction::CustomEmoji(_) => "Эмодзи".into(),
+                tl::enums::Reaction::Paid => "⭐".into(),
+                _ => return None,
+            };
+            Some(ReactionSummary {
+                label,
+                count: entry.count,
+                chosen: entry.chosen_order.is_some(),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 pub fn downloadable_media(message: &Message) -> Option<Media> {
