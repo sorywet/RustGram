@@ -727,12 +727,31 @@ impl RustGram {
             {
                 self.search_results = Some((query, messages));
             }
-            Event::Sent { peer } => {
+            Event::Sent { peer, message } => {
                 if let Some(draft) = self.drafts.get_mut(&peer) {
                     draft.zeroize();
                 }
                 self.reply_targets.remove(&peer);
                 self.attachments.remove(&peer);
+                if self.selected.is_some_and(|selected| selected.id == peer) {
+                    self.focus_composer = true;
+                    if self.history_verified && !self.historical {
+                        match self
+                            .messages
+                            .binary_search_by_key(&message.id, |item| item.id)
+                        {
+                            Ok(index) => self.messages[index] = message,
+                            Err(index) => self.messages.insert(index, message),
+                        }
+                        let excess = self.messages.len().saturating_sub(HISTORY_WINDOW);
+                        if excess > 0 {
+                            self.messages.drain(..excess);
+                            self.older_available = true;
+                        }
+                    } else if self.historical {
+                        self.notice = Some("Сообщение отправлено. Откройте последние сообщения.".into());
+                    }
+                }
             }
             Event::Edited { peer, id } => {
                 if self.edits.get(&peer).is_some_and(|edit| edit.id == id) {
@@ -1057,7 +1076,10 @@ impl RustGram {
                             peer,
                             direction: HistoryDirection::Around(anchor),
                         });
-                    } else if !self.history_verified || !self.historical || self.messages.is_empty() {
+                    } else if !self.history_verified
+                        || !self.historical
+                        || self.messages.is_empty()
+                    {
                         self.submit(Command::History { peer, before: None });
                     }
                 }
@@ -1400,7 +1422,10 @@ mod tests {
         assert_eq!(app.drafts[&peer.id], "Не терять текст");
         app.apply_event(Event::Stage(Stage::Ready));
         assert!(app.read.is_none());
-        app.apply_event(Event::Sent { peer: peer.id });
+        app.apply_event(Event::Sent {
+            peer: peer.id,
+            message: test_message(10),
+        });
         assert!(app.drafts[&peer.id].is_empty());
         app.drafts.insert(peer.id, "Удалить при выходе".into());
         app.apply_event(Event::LoggedOut);
@@ -1477,10 +1502,16 @@ mod tests {
         );
         app.drafts.insert(peer.id, "Подпись".into());
         app.apply_event(Event::Error("Ошибка".into()));
-        app.apply_event(Event::Sent { peer: other.id });
+        app.apply_event(Event::Sent {
+            peer: other.id,
+            message: test_message(10),
+        });
         assert!(app.attachments.contains_key(&peer.id));
         assert_eq!(app.drafts[&peer.id], "Подпись");
-        app.apply_event(Event::Sent { peer: peer.id });
+        app.apply_event(Event::Sent {
+            peer: peer.id,
+            message: test_message(10),
+        });
         assert!(app.attachments.is_empty());
         assert!(app.drafts[&peer.id].is_empty());
     }
@@ -1638,6 +1669,39 @@ mod tests {
         assert_eq!(app.scroll_target, Some(9));
         assert!(!app.global_search);
         assert!(app.external_writable);
+    }
+
+    #[test]
+    fn confirmed_send_is_visible_immediately_without_duplicates() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        let other = test_peer(2);
+        app.selected = Some(peer);
+        app.history_verified = true;
+        app.messages = vec![test_message(4)];
+        app.drafts.insert(peer.id, "Текст".into());
+        app.drafts.insert(other.id, "Другой текст".into());
+        app.apply_event(Event::Sent {
+            peer: peer.id,
+            message: test_message(9),
+        });
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.messages[1].id, 9);
+        assert!(app.drafts[&peer.id].is_empty());
+        assert_eq!(app.drafts[&other.id], "Другой текст");
+        app.apply_event(Event::Sent {
+            peer: peer.id,
+            message: test_message(9),
+        });
+        assert_eq!(app.messages.len(), 2);
+        app.historical = true;
+        app.apply_event(Event::Sent {
+            peer: peer.id,
+            message: test_message(12),
+        });
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.notice.is_some());
     }
 
     #[test]

@@ -745,9 +745,17 @@ async fn execute(
             }
             let input = InputMessage::new().text(text).reply_to(reply_to);
             // A timeout can follow server acceptance: preserve the draft and never retry automatically.
-            request(client.send_message(peer, input)).await
+            let message = request(client.send_message(peer, input)).await
                 .context("Отправка не подтверждена. Проверьте историю перед повтором, чтобы не отправить дважды.")?;
-            events.emit(Event::Sent { peer: peer.id }).await?;
+            if message.peer_id() != peer.id {
+                bail!("Ответ Telegram относится к другому чату. Проверьте историю перед повтором.");
+            }
+            events
+                .emit(Event::Sent {
+                    peer: peer.id,
+                    message: ChatMessage::from(&message),
+                })
+                .await?;
             events.emit(Event::Changed).await?;
         }
         Command::SendFile {
@@ -785,10 +793,18 @@ async fn execute(
                 return events.emit(Event::DownloadCancelled).await;
             }
             events.emit(Event::UploadCommitting).await?;
-            request(client.send_message(peer, input))
+            let message = request(client.send_message(peer, input))
                 .await
                 .context("Отправка файла не подтверждена. Проверьте историю перед повтором.")?;
-            events.emit(Event::Sent { peer: peer.id }).await?;
+            if message.peer_id() != peer.id {
+                bail!("Ответ Telegram относится к другому чату. Проверьте историю перед повтором.");
+            }
+            events
+                .emit(Event::Sent {
+                    peer: peer.id,
+                    message: ChatMessage::from(&message),
+                })
+                .await?;
             events.emit(Event::Changed).await?;
         }
         Command::PreviewPhoto { id, cancel, .. } => {

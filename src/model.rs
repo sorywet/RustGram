@@ -584,6 +584,7 @@ pub enum Event {
     },
     Sent {
         peer: PeerId,
+        message: ChatMessage,
     },
     TransferProgress {
         bytes: usize,

@@ -4,9 +4,8 @@ use super::*;
 impl RustGram {
     pub(super) fn dialogs(&mut self, ui: &mut egui::Ui) {
         ui.heading("Диалоги");
-        let focus_search = ui.input_mut(|input| {
-            input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
-        });
+        let focus_search =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.dialog_search)
                 .hint_text("Поиск по чатам")
@@ -163,9 +162,7 @@ impl RustGram {
                         .map(String::as_str)
                         .filter(|text| !text.trim().is_empty());
                     let response = ui
-                        .add_enabled_ui(self.pending == 0, |ui| {
-                            dialog_row(ui, dialog, active, draft)
-                        })
+                        .add_enabled_ui(self.pending == 0, |ui| dialog_row(ui, dialog, active, draft))
                         .inner;
                     response.context_menu(|ui| {
                         if self.pending == 0 {
@@ -355,7 +352,8 @@ impl RustGram {
                 self.focus_composer = false;
             }
             typing = !editing && response.changed() && !draft.is_empty();
-            let shortcut = response.has_focus()
+            let shortcut = self.pending == 0
+                && response.has_focus()
                 && ui.input(|input| {
                     input.events.iter().any(|event| {
                         matches!(
@@ -582,7 +580,7 @@ impl RustGram {
             .id_salt("message_search_results")
             .show(ui, |ui| {
                 for message in messages {
-                    let _ = message_bubble(ui, message, false, None, None);
+                    let _ = message_bubble(ui, message, false, None, None, false);
                     if ui
                         .add_enabled(self.pending == 0, egui::Button::new("Перейти к сообщению"))
                         .clicked()
@@ -631,6 +629,7 @@ impl RustGram {
                             false,
                             self.previews.get(&(peer.id, message.id)),
                             None,
+                            false,
                         );
                         if ui
                             .add_enabled(
@@ -691,7 +690,7 @@ impl RustGram {
                 ui.heading(title);
                 if ui
                     .add_enabled(
-                        self.pending == 0,
+                        self.pending == 0 && self.history_verified,
                         egui::Button::new(if self.selecting {
                             "Снять выделение"
                         } else {
@@ -789,7 +788,7 @@ impl RustGram {
                 ));
                 if ui
                     .add_enabled(
-                        self.pending == 0 && !self.selected_messages.is_empty(),
+                        self.pending == 0 && self.history_verified && !self.selected_messages.is_empty(),
                         egui::Button::new("Переслать выбранные"),
                     )
                     .clicked()
@@ -911,6 +910,7 @@ impl RustGram {
                         if ui
                             .add_enabled(
                                 self.pending == 0
+                                    && self.history_verified
                                     && (checked || self.selected_messages.len() < MAX_SELECTION),
                                 egui::Checkbox::new(&mut checked, "Выбрать сообщение"),
                             )
@@ -937,6 +937,7 @@ impl RustGram {
                                 && !self.edits.contains_key(&peer.id),
                             self.previews.get(&(peer.id, message.id)),
                             quote,
+                            true,
                         )
                     });
                     if self.scroll_target == Some(message.id) {
@@ -1271,6 +1272,7 @@ fn message_bubble(
     actions_enabled: bool,
     preview: Option<&egui::TextureHandle>,
     quote: Option<&str>,
+    compact_time: bool,
 ) -> (bool, Option<MessageAction>) {
     let dark = ui.visuals().dark_mode;
     let fill = match (dark, message.outgoing) {
@@ -1456,7 +1458,11 @@ fn message_bubble(
                             }
                         });
                     }
-                    let time = message.date.get(11..16).unwrap_or(&message.date);
+                    let time = if compact_time {
+                        message.date.get(11..16).unwrap_or(&message.date)
+                    } else {
+                        &message.date
+                    };
                     let date = if message.edited {
                         format!("изменено · {time}")
                     } else {
