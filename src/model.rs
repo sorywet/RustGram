@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use grammers_client::{message::Message, peer::Peer};
+use grammers_session::types::{PeerId, PeerRef};
+use zeroize::Zeroizing;
+
+pub const PAGE_SIZE: usize = 100;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stage {
+    #[default]
+    Setup,
+    Phone,
+    Code,
+    Password,
+    Ready,
+}
+
+pub struct Credentials {
+    pub api_id: i32,
+    pub api_hash: Zeroizing<String>,
+}
+
+impl Credentials {
+    pub fn parse(id: &str, hash: &str) -> Result<Self, &'static str> {
+        let api_id = id
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or("api_id должен быть положительным числом.")?;
+        let hash = hash.trim();
+        if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("api_hash должен содержать 32 шестнадцатеричных символа.");
+        }
+        Ok(Self {
+            api_id,
+            api_hash: Zeroizing::new(hash.to_owned()),
+        })
+    }
+}
+
+pub fn validate_phone(phone: &str) -> Result<(), &'static str> {
+    let digits = phone
+        .strip_prefix('+')
+        .ok_or("Укажите номер с кодом страны, начиная с +.")?;
+    if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("После + нужно от 7 до 15 цифр без пробелов.");
+    }
+    Ok(())
+}
+
+pub fn validate_message(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        return Err("Введите сообщение.");
+    }
+    if text.encode_utf16().count() > 4096 {
+        return Err("Сообщение слишком длинное: сократите его до 4096 единиц UTF-16.");
+    }
+    Ok(())
+}
+
+pub fn supported_peer(peer: &Peer) -> bool {
+    matches!(peer, Peer::User(_) | Peer::Group(_))
+}
+
+pub struct Dialog {
+    pub peer: PeerRef,
+    pub title: String,
+}
+
+pub struct ChatMessage {
+    pub id: i32,
+    pub date: String,
+    pub sender: String,
+    pub text: String,
+    pub outgoing: bool,
+}
+
+impl From<&Message> for ChatMessage {
+    fn from(message: &Message) -> Self {
+        let mut text = message.text().to_owned();
+        if message.media().is_some() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("[Медиа: просмотр ещё не поддерживается]");
+        }
+        if text.is_empty() {
+            text.push_str("[Служебное сообщение]");
+        }
+        Self {
+            id: message.id(),
+            date: message.date().to_string(),
+            sender: message
+                .sender()
+                .and_then(Peer::name)
+                .unwrap_or("Неизвестный отправитель")
+                .to_owned(),
+            text,
+            outgoing: message.outgoing(),
+        }
+    }
+}
+
+pub enum Command {
+    Connect(Credentials),
+    Phone(Zeroizing<String>),
+    Code(Zeroizing<String>),
+    Password(Zeroizing<String>),
+    RefreshDialogs,
+    History { peer: PeerRef, before: Option<i32> },
+    Read { peer: PeerRef, max_id: i32 },
+    Typing(PeerRef),
+    Send { peer: PeerRef, text: String },
+    Logout,
+}
+
+pub enum Event {
+    Stage(Stage),
+    Dialogs(Vec<Dialog>),
+    History {
+        peer: PeerId,
+        messages: Vec<ChatMessage>,
+        older: bool,
+    },
+    Sent {
+        peer: PeerId,
+    },
+    Changed,
+    Error(String),
+    Done,
+    LoggedOut,
+    Disconnected,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_reject_invalid_values() {
+        for id in ["", "0", "-1", "2147483648", "abc"] {
+            assert!(Credentials::parse(id, &"a".repeat(32)).is_err());
+        }
+        for hash in ["".to_owned(), "f".repeat(31), "g".repeat(32)] {
+            assert!(Credentials::parse("123", &hash).is_err());
+        }
+        assert!(Credentials::parse(" 123 ", &"A".repeat(32)).is_ok());
+    }
+
+    #[test]
+    fn phone_is_international_ascii_digits() {
+        assert!(validate_phone("+79991234567").is_ok());
+        for phone in [
+            "79991234567",
+            "+123",
+            "+7 9991234567",
+            "+１２３４５６７",
+            "+1234567890123456",
+        ] {
+            assert!(validate_phone(phone).is_err(), "{phone}");
+        }
+    }
+
+    #[test]
+    fn message_limit_handles_unicode_and_empty_text() {
+        assert!(validate_message(" \n\t").is_err());
+        assert!(validate_message(&"я".repeat(4096)).is_ok());
+        assert!(validate_message(&"я".repeat(4097)).is_err());
+        assert!(validate_message(&"😀".repeat(2048)).is_ok());
+        assert!(validate_message(&"😀".repeat(2049)).is_err());
+    }
+}

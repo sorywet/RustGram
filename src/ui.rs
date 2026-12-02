@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-only
+mod chat;
+mod login;
+
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{self, RichText};
+use grammers_session::types::{PeerId, PeerRef};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{backend::Backend, model::*};
+
+pub struct RustGram {
+    backend: Backend,
+    stage: Stage,
+    pending: usize,
+    error: Option<String>,
+    api_id: String,
+    api_hash: Zeroizing<String>,
+    phone: Zeroizing<String>,
+    code: Zeroizing<String>,
+    password: Zeroizing<String>,
+    dialogs: Vec<Dialog>,
+    selected: Option<PeerRef>,
+    messages: Vec<ChatMessage>,
+    drafts: HashMap<PeerId, String>,
+    dirty: bool,
+    reload_history: bool,
+    older_available: bool,
+    read: Option<(PeerId, i32)>,
+    last_typing: Option<Instant>,
+}
+
+impl RustGram {
+    pub fn new(context: &egui::Context) -> Self {
+        context.all_styles_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.button_padding = egui::vec2(12.0, 8.0);
+        });
+        Self {
+            backend: Backend::spawn(context.clone()),
+            stage: Stage::Setup,
+            pending: 0,
+            error: None,
+            api_id: std::env::var("TG_ID").unwrap_or_default(),
+            api_hash: Zeroizing::new(std::env::var("TG_HASH").unwrap_or_default()),
+            phone: Zeroizing::new(String::new()),
+            code: Zeroizing::new(String::new()),
+            password: Zeroizing::new(String::new()),
+            dialogs: Vec::new(),
+            selected: None,
+            messages: Vec::new(),
+            drafts: HashMap::new(),
+            dirty: false,
+            reload_history: false,
+            older_available: true,
+            read: None,
+            last_typing: None,
+        }
+    }
+
+    fn submit(&mut self, command: Command) -> bool {
+        match self.backend.commands.try_send(command) {
+            Ok(()) => {
+                self.pending += 1;
+                true
+            }
+            Err(_) => {
+                self.error = Some("Сетевой поток занят или остановлен. Повторите действие или перезапустите RustGram.".into());
+                false
+            }
+        }
+    }
+
+    fn apply_event(&mut self, event: Event) {
+        match event {
+            Event::Stage(stage) => {
+                self.stage = stage;
+                self.error = None;
+                if stage == Stage::Ready {
+                    self.phone.zeroize();
+                    self.code.zeroize();
+                    self.password.zeroize();
+                    self.reload_history = self.selected.is_some();
+                }
+            }
+            Event::Done => self.pending = self.pending.saturating_sub(1),
+            Event::Error(error) => self.error = Some(error),
+            Event::Dialogs(dialogs) => {
+                self.dialogs = dialogs;
+                if self.selected.is_some_and(|peer| {
+                    !self.dialogs.iter().any(|dialog| dialog.peer.id == peer.id)
+                }) {
+                    self.selected = None;
+                    self.messages.clear();
+                }
+            }
+            Event::History {
+                peer,
+                mut messages,
+                older,
+            } if self.selected.is_some_and(|selected| selected.id == peer) => {
+                self.older_available = messages.len() == PAGE_SIZE;
+                if older {
+                    messages.retain(|message| {
+                        !self
+                            .messages
+                            .iter()
+                            .any(|existing| existing.id == message.id)
+                    });
+                    messages.append(&mut self.messages);
+                }
+                self.messages = messages;
+            }
+            Event::Sent { peer } => {
+                if let Some(draft) = self.drafts.get_mut(&peer) {
+                    draft.zeroize();
+                }
+            }
+            Event::Changed => self.dirty = true,
+            Event::LoggedOut => {
+                self.stage = Stage::Setup;
+                self.pending = 0;
+                self.dialogs.clear();
+                self.messages.clear();
+                self.selected = None;
+                for draft in self.drafts.values_mut() {
+                    draft.zeroize();
+                }
+                self.drafts.clear();
+                self.dirty = false;
+                self.reload_history = false;
+                self.phone.zeroize();
+                self.code.zeroize();
+                self.password.zeroize();
+            }
+            Event::Disconnected => {
+                self.stage = Stage::Setup;
+                self.pending = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn receive(&mut self, context: &egui::Context) {
+        while let Ok(event) = self.backend.events.try_recv() {
+            self.apply_event(event);
+        }
+        if self.backend.events.is_closed() {
+            self.stage = Stage::Setup;
+            self.pending = 0;
+            self.error
+                .get_or_insert_with(|| "Сетевой поток остановлен. Повторите подключение.".into());
+            self.backend = Backend::spawn(context.clone());
+        }
+        if self.pending == 0 && self.stage == Stage::Ready {
+            if self.dirty {
+                self.dirty = false;
+                self.reload_history = self.selected.is_some();
+                self.submit(Command::RefreshDialogs);
+            } else if self.reload_history {
+                self.reload_history = false;
+                if let Some(peer) = self.selected {
+                    self.submit(Command::History { peer, before: None });
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for RustGram {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.receive(ui.ctx());
+        egui::Panel::top("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("RustGram");
+                if self.pending > 0 {
+                    ui.spinner();
+                    ui.label("Запрос к Telegram…");
+                }
+                if self.stage == Stage::Ready
+                    && ui
+                        .add_enabled(self.pending == 0, egui::Button::new("Выйти из аккаунта"))
+                        .clicked()
+                {
+                    self.error = None;
+                    self.submit(Command::Logout);
+                }
+            });
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        });
+        if self.stage == Stage::Ready {
+            egui::Panel::left("dialog_list")
+                .default_size(280.0)
+                .min_size(220.0)
+                .max_size(400.0)
+                .resizable(true)
+                .show(ui, |ui| self.dialogs(ui));
+            egui::CentralPanel::default().show(ui, |ui| self.conversation(ui));
+        } else {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(520.0);
+                self.login(ui);
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_peer(id: i64) -> PeerRef {
+        PeerRef {
+            id: PeerId::user(id).unwrap(),
+            auth: Default::default(),
+        }
+    }
+
+    fn test_message(id: i32) -> ChatMessage {
+        ChatMessage {
+            id,
+            date: "2026-12-02T00:00:00Z".into(),
+            sender: "Тестовый собеседник".into(),
+            text: format!("Тестовое сообщение {id}"),
+            outgoing: false,
+        }
+    }
+
+    #[test]
+    fn failed_send_and_disconnect_preserve_draft_until_confirmation() {
+        let context = egui::Context::default();
+        let mut app = RustGram::new(&context);
+        let peer = test_peer(1);
+        app.drafts.insert(peer.id, "Не терять текст".into());
+        app.apply_event(Event::Error("Отправка не подтверждена".into()));
+        app.apply_event(Event::Disconnected);
+        assert_eq!(app.drafts[&peer.id], "Не терять текст");
+        app.apply_event(Event::Sent { peer: peer.id });
+        assert!(app.drafts[&peer.id].is_empty());
+        app.drafts.insert(peer.id, "Удалить при выходе".into());
+        app.apply_event(Event::LoggedOut);
+        assert!(app.drafts.is_empty());
+        assert!(app.messages.is_empty());
+    }
+
+    #[test]
+    fn stale_history_cannot_replace_selected_chat_and_pages_deduplicate() {
+        let context = egui::Context::default();
+        let mut app = RustGram::new(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.messages = vec![test_message(2), test_message(3)];
+        app.apply_event(Event::History {
+            peer: test_peer(2).id,
+            messages: vec![test_message(90)],
+            older: false,
+        });
+        assert_eq!(app.messages[0].id, 2);
+        app.apply_event(Event::History {
+            peer: peer.id,
+            messages: vec![test_message(1), test_message(2)],
+            older: true,
+        });
+        assert_eq!(
+            app.messages
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn login_renders_without_network_or_credentials() {
+        let context = egui::Context::default();
+        let mut app = RustGram::new(&context);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            context.set_theme(theme);
+            for stage in [Stage::Setup, Stage::Phone, Stage::Code, Stage::Password] {
+                app.stage = stage;
+                let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| app.login(ui));
+                });
+                assert!(!output.shapes.is_empty());
+                output.textures_delta.clear();
+            }
+        }
+        assert_eq!(app.pending, 0);
+        assert!(app.backend.commands.capacity() > 0);
+    }
+}
