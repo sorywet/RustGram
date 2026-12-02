@@ -33,10 +33,12 @@ pub(super) async fn preview(
                 bail!("Фото превышает лимит предпросмотра.");
             }
             bytes.extend_from_slice(&chunk);
-            events.emit(Event::TransferProgress {
-                bytes: bytes.len(),
-                total: media.size(),
-            }).await?;
+            events
+                .emit(Event::TransferProgress {
+                    bytes: bytes.len(),
+                    total: media.size(),
+                })
+                .await?;
         }
         Ok::<_, anyhow::Error>(bytes)
     })
@@ -48,10 +50,8 @@ pub(super) async fn preview(
 }
 
 fn decode_preview(bytes: &[u8]) -> Result<eframe::egui::ColorImage> {
-    let mut reader = image::ImageReader::with_format(
-        std::io::Cursor::new(bytes),
-        image::ImageFormat::Jpeg,
-    );
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -221,7 +221,9 @@ mod tests {
     fn preview_decodes_and_scales_jpeg() {
         let image = image::DynamicImage::new_rgb8(1280, 640);
         let mut encoded = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut encoded, image::ImageFormat::Jpeg).unwrap();
+        image
+            .write_to(&mut encoded, image::ImageFormat::Jpeg)
+            .unwrap();
         assert_eq!(decode_preview(encoded.get_ref()).unwrap().size, [640, 320]);
         assert!(decode_preview(b"invalid jpeg").is_err());
     }

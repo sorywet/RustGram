@@ -566,11 +566,15 @@ async fn execute(
                 } => Some(result),
             };
             match result {
-                Some(image) => events.emit(Event::PhotoPreview {
-                    peer: peer.id,
-                    id,
-                    image: image?,
-                }).await?,
+                Some(image) => {
+                    events
+                        .emit(Event::PhotoPreview {
+                            peer: peer.id,
+                            id,
+                            image: image?,
+                        })
+                        .await?
+                }
                 None => events.emit(Event::DownloadCancelled).await?,
             }
         }

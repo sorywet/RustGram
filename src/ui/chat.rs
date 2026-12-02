@@ -845,8 +845,15 @@ fn message_bubble(
                     });
                     if message.can_preview {
                         if let Some(texture) = preview {
-                            ui.add(egui::Image::new((texture.id(), texture.size_vec2())).max_width(width).max_height(280.0));
-                        } else if ui.add_enabled(actions_enabled, egui::Button::new("Показать фото")).clicked() {
+                            ui.add(
+                                egui::Image::new((texture.id(), texture.size_vec2()))
+                                    .max_width(width)
+                                    .max_height(280.0),
+                            );
+                        } else if ui
+                            .add_enabled(actions_enabled, egui::Button::new("Показать фото"))
+                            .clicked()
+                        {
                             action = Some(MessageAction::Preview);
                         }
                     }
