@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod password;
 mod qr;
 
 use anyhow::{Result, bail};
@@ -33,7 +34,7 @@ pub async fn authenticate(
     events.emit(Event::Stage(Stage::Phone)).await?;
     events.emit(Event::Done).await?;
     let mut login = None;
-    let mut password_token = None;
+    let mut password_required = false;
     let mut qr_deadline = None;
     loop {
         let (command, foreground) = tokio::select! {
@@ -59,8 +60,7 @@ pub async fn authenticate(
                         Ok(qr::ResultState::Waiting(deadline)) => { qr_deadline = Some(deadline); Ok(Stage::Qr) }
                         Ok(qr::ResultState::Authorized) => Ok(Stage::Ready),
                         Err(error) if matches!(error.downcast_ref::<grammers_client::InvocationError>(), Some(grammers_client::InvocationError::Rpc(rpc)) if rpc.name == "SESSION_PASSWORD_NEEDED") => {
-                            let grammers_client::tl::enums::account::Password::Password(password) = request(client.invoke(&grammers_client::tl::functions::account::GetPassword {})).await?;
-                            password_token = Some(grammers_client::client::PasswordToken::new(password));
+                            password_required = true;
                             Ok(Stage::Password)
                         }
                         Err(error) => Err(error),
@@ -69,14 +69,14 @@ pub async fn authenticate(
                 Command::UsePhone => {
                     qr_deadline = None;
                     login = None;
-                    password_token = None;
+                    password_required = false;
                     Ok(Stage::Phone)
                 }
                 Command::Phone(phone) => {
                     qr_deadline = None;
                     validate_phone(&phone).map_err(anyhow::Error::msg)?;
                     login = Some(request(client.request_login_code(&phone, &credentials.api_hash)).await?);
-                    password_token = None;
+                    password_required = false;
                     Ok(Stage::Code)
                 }
                 Command::Code(code) => {
@@ -86,8 +86,8 @@ pub async fn authenticate(
                     match request(client.sign_in(token, code.trim())).await {
                         Ok(_) => Ok(Stage::Ready),
                         Err(error) => match error.downcast::<SignInError>() {
-                            Ok(SignInError::PasswordRequired(token)) => {
-                                password_token = Some(token);
+                            Ok(SignInError::PasswordRequired(_)) => {
+                                password_required = true;
                                 Ok(Stage::Password)
                             }
                             Ok(error) => Err(error.into()),
@@ -96,25 +96,9 @@ pub async fn authenticate(
                     }
                 }
                 Command::Password(password) => {
-                    let token = password_token
-                        .take()
-                        .ok_or_else(|| anyhow::anyhow!("Запросите новый код входа."))?;
-                    match request(client.check_password(token, password.as_bytes())).await {
-                        Ok(_) => Ok(Stage::Ready),
-                        Err(error) => match error.downcast::<SignInError>() {
-                            Ok(SignInError::InvalidPassword(token)) => {
-                                password_token = Some(token);
-                                bail!("Неверный пароль двухэтапной проверки.")
-                            }
-                            other => {
-                                events.emit(Event::Stage(Stage::Phone)).await?;
-                                match other {
-                                    Ok(error) => Err(error.into()),
-                                    Err(error) => Err(error),
-                                }
-                            }
-                        },
-                    }
+                    if !password_required { bail!("Сначала запросите код входа."); }
+                    password::check(client, password.as_bytes()).await?;
+                    Ok(Stage::Ready)
                 }
                 Command::Logout => Ok(Stage::Setup),
                 _ => bail!("Завершите вход в аккаунт."),

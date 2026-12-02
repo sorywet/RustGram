@@ -394,6 +394,23 @@ mod tests {
     }
 
     #[test]
+    fn password_error_keeps_password_screen_and_allows_resubmission() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        app.stage = Stage::Password;
+        app.pending = 1;
+        app.apply_event(Event::Error(
+            "Не удалось обновить параметры проверки.".into(),
+        ));
+        app.apply_event(Event::Done);
+        assert!(app.stage == Stage::Password);
+        assert_eq!(app.pending, 0);
+        assert!(app.error.is_some());
+        assert!(app.submit(Command::Password(Zeroizing::new("test-only".into()))));
+        assert_eq!(app.pending, 1);
+    }
+
+    #[test]
     fn cancelling_login_clears_qr_and_password_but_preserves_drafts() {
         let context = egui::Context::default();
         let mut app = RustGram::empty(&context);
