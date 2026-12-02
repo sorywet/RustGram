@@ -73,21 +73,19 @@ impl RustGram {
             if ui
                 .add_enabled(self.pending == 0, egui::Button::new("+ Папка"))
                 .clicked()
-            {
-                if let Some(id) =
+                && let Some(id) =
                     (2..=1000).find(|id| !self.folders.iter().any(|folder| folder.id == *id))
-                {
-                    self.folder_editor = Some(FolderEditor {
-                        edit: FolderEdit {
-                            id,
-                            expected: None,
-                            title: String::new(),
-                            rules: FolderRules::default(),
-                            included: Vec::new(),
-                        },
-                        query: String::new(),
-                    });
-                }
+            {
+                self.folder_editor = Some(FolderEditor {
+                    edit: FolderEdit {
+                        id,
+                        expected: None,
+                        title: String::new(),
+                        rules: FolderRules::default(),
+                        included: Vec::new(),
+                    },
+                    query: String::new(),
+                });
             }
             if let Some(folder) = self
                 .folder_id
