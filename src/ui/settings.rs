@@ -98,7 +98,8 @@ impl RustGram {
                             .labelled_by(label.id);
                     });
                     ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
-                    if ui.button("Сохранить и переподключиться").clicked() {
+                    if ui.button("Сохранить и переподключиться").clicked()
+                    {
                         match crate::settings::save_proxy(&config) {
                             Ok(()) => {
                                 saved = true;

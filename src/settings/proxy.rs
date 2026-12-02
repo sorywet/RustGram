@@ -30,7 +30,11 @@ impl ProxyConfig {
     fn endpoint(&self) -> Result<Zeroizing<String>> {
         let host = self.host.trim();
         let host = if let Some(ip) = host.strip_prefix('[') {
-            ip.strip_suffix(']').context("Неверный IPv6-адрес.")?
+            let ip = ip.strip_suffix(']').context("Неверный IPv6-адрес.")?;
+            if ip.parse::<std::net::Ipv6Addr>().is_err() {
+                bail!("Неверный IPv6-адрес.");
+            }
+            ip
         } else {
             host
         };
@@ -216,6 +220,7 @@ mod tests {
             "socks5://127.0.0.1:0",
             "socks5://127.0.0.1:65536",
             "socks5://example.org/path:1080",
+            "socks5://[example.org]:1080",
             "socks5://secret@127.0.0.1:1080",
             "socks5://user:secret%40@127.0.0.1:1080",
         ] {
@@ -251,6 +256,18 @@ mod tests {
         );
         fs::write(root.join(FILE), "invalid").unwrap();
         assert!(load_proxy_at(&root).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let path = root.join(FILE);
+            let target = root.join("target");
+            fs::write(&target, b"private").unwrap();
+            fs::remove_file(&path).unwrap();
+            symlink(&target, &path).unwrap();
+            assert!(load_proxy_at(&root).is_err());
+            assert!(save_proxy_at(&root, &config).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"private");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

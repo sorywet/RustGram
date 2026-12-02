@@ -432,6 +432,32 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_preserves_account_drafts_and_requests_new_connection() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (_event_sender, events) = tokio::sync::mpsc::channel(32);
+        app.backend = Backend { commands, events };
+        app.stage = Stage::Ready;
+        app.api_id = "123".into();
+        app.api_hash = Zeroizing::new("a".repeat(32));
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.drafts.insert(peer.id, "Черновик".into());
+        app.reply_targets.insert(peer.id, 7);
+        assert!(app.submit(Command::Reconnect));
+        assert!(matches!(receiver.try_recv().unwrap(), Command::Reconnect));
+        app.apply_event(Event::Reconnect);
+        assert!(app.stage == Stage::Setup);
+        assert_eq!(app.pending, 1);
+        assert!(matches!(receiver.try_recv().unwrap(), Command::Connect(_)));
+        assert_eq!(app.drafts[&peer.id], "Черновик");
+        assert_eq!(app.reply_targets.get(&peer.id), Some(&7));
+        app.apply_event(Event::Stage(Stage::Ready));
+        assert!(app.reload_history);
+    }
+
+    #[test]
     fn stale_history_cannot_replace_selected_chat_and_pages_deduplicate() {
         let context = egui::Context::default();
         let mut app = RustGram::empty(&context);
