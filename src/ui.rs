@@ -32,6 +32,7 @@ pub struct RustGram {
     configure: bool,
     proxy_dialog: Option<crate::settings::ProxyConfig>,
     proxy_error: Option<String>,
+    connection_check: Option<(&'static str, u128)>,
     qr: Option<qr::LoginCode>,
     api_id: String,
     api_hash: Zeroizing<String>,
@@ -99,6 +100,7 @@ impl RustGram {
             configure: false,
             proxy_dialog: None,
             proxy_error: None,
+            connection_check: None,
             qr: None,
             api_id: String::new(),
             api_hash: Zeroizing::new(String::new()),
@@ -128,6 +130,9 @@ impl RustGram {
 
     fn submit(&mut self, command: Command) -> bool {
         let background = matches!(command, Command::Typing(_) | Command::Read { .. });
+        if matches!(command, Command::Connect(_) | Command::Reconnect) {
+            self.connection_check = None;
+        }
         match self.backend.commands.try_send(command) {
             Ok(()) => {
                 if !background {
@@ -144,6 +149,9 @@ impl RustGram {
 
     fn apply_event(&mut self, event: Event) {
         match event {
+            Event::ConnectionChecked { mode, elapsed_ms } => {
+                self.connection_check = Some((mode, elapsed_ms));
+            }
             Event::Stage(stage) => {
                 self.stage = stage;
                 self.focus_login = true;
@@ -165,6 +173,7 @@ impl RustGram {
                 Err(_) => self.error = Some("Не удалось сформировать QR-код входа.".into()),
             },
             Event::LoginCancelled => {
+                self.connection_check = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
@@ -243,6 +252,7 @@ impl RustGram {
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.connection_check = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
@@ -277,6 +287,7 @@ impl RustGram {
                 self.connect_after_proxy_change();
             }
             Event::Disconnected => {
+                self.connection_check = None;
                 self.message_search = None;
                 self.search_results = None;
                 self.delete_confirmation = None;
@@ -293,6 +304,7 @@ impl RustGram {
             self.apply_event(event);
         }
         if self.backend.events.is_closed() {
+            self.connection_check = None;
             self.stage = Stage::Setup;
             self.pending = 0;
             self.error

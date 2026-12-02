@@ -6,8 +6,31 @@ use super::*;
 const FILE: &str = "proxy";
 const PROXY_HEADER: &str = "RustGram proxy v1\n";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+}
+
+impl ProxyKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP CONNECT",
+        }
+    }
+
+    fn scheme(self) -> &'static str {
+        match self {
+            Self::Socks5 => "socks5",
+            Self::Http => "http",
+        }
+    }
+}
+
 pub struct ProxyConfig {
     pub enabled: bool,
+    pub kind: ProxyKind,
     pub host: String,
     pub port: String,
     pub username: String,
@@ -18,6 +41,7 @@ impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            kind: ProxyKind::Socks5,
             host: String::new(),
             port: "1080".into(),
             username: String::new(),
@@ -27,7 +51,7 @@ impl Default for ProxyConfig {
 }
 
 impl ProxyConfig {
-    fn endpoint(&self) -> Result<Zeroizing<String>> {
+    pub fn address(&self) -> Result<String> {
         let host = self.host.trim();
         let host = if let Some(ip) = host.strip_prefix('[') {
             let ip = ip.strip_suffix(']').context("Неверный IPv6-адрес.")?;
@@ -45,28 +69,37 @@ impl ProxyConfig {
             .ok()
             .filter(|port| *port != 0)
             .context("Укажите порт от 1 до 65535.")?;
-        let address = if let Ok(ip) = host.parse::<IpAddr>() {
-            SocketAddr::new(ip, port).to_string()
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            Ok(SocketAddr::new(ip, port).to_string())
         } else if valid_hostname(host) {
-            format!("{host}:{port}")
+            Ok(format!("{host}:{port}"))
         } else {
-            bail!("Укажите IP-адрес или имя сервера SOCKS5.");
-        };
+            bail!("Укажите IP-адрес или имя сервера прокси.");
+        }
+    }
+
+    pub fn endpoint(&self) -> Result<Zeroizing<String>> {
+        let address = self.address()?;
+        let scheme = self.kind.scheme();
         let url = if self.username.is_empty() && self.password.is_empty() {
-            format!("socks5://{address}")
+            format!("{scheme}://{address}")
         } else {
             if !valid_credential(&self.username) || !valid_credential(&self.password) {
                 bail!("Логин и пароль: 1–255 символов A–Z, a–z, 0–9, -._~");
             }
-            format!("socks5://{}:{}@{address}", self.username, *self.password)
+            format!("{scheme}://{}:{}@{address}", self.username, *self.password)
         };
         Ok(Zeroizing::new(url))
     }
 
     fn from_url(value: &str) -> Result<Self> {
-        let authority = value
-            .strip_prefix("socks5://")
-            .context("Поддерживается только прокси SOCKS5.")?;
+        let (kind, authority) = if let Some(authority) = value.strip_prefix("socks5://") {
+            (ProxyKind::Socks5, authority)
+        } else if let Some(authority) = value.strip_prefix("http://") {
+            (ProxyKind::Http, authority)
+        } else {
+            bail!("Поддерживаются SOCKS5 и HTTP CONNECT.");
+        };
         let (credentials, address) = authority
             .rsplit_once('@')
             .map_or((None, authority), |(auth, address)| (Some(auth), address));
@@ -86,6 +119,7 @@ impl ProxyConfig {
         };
         let config = Self {
             enabled: true,
+            kind,
             host: host.into(),
             port: port.into(),
             username: username.into(),
@@ -95,9 +129,10 @@ impl ProxyConfig {
         Ok(config)
     }
 
-    fn connection_url(&self) -> Result<Option<String>> {
+    fn active(self) -> Result<Option<Self>> {
         if self.enabled {
-            Ok(Some(self.endpoint()?.as_str().to_owned()))
+            self.endpoint()?;
+            Ok(Some(self))
         } else {
             Ok(None)
         }
@@ -133,10 +168,10 @@ pub fn save_proxy(config: &ProxyConfig) -> Result<()> {
     save_proxy_at(&config_dir()?, config)
 }
 
-pub fn effective_proxy() -> Result<Option<String>> {
+pub fn effective_proxy() -> Result<Option<ProxyConfig>> {
     match std::env::var("RUSTGRAM_PROXY") {
-        Ok(value) => ProxyConfig::from_url(&value)?.connection_url(),
-        Err(std::env::VarError::NotPresent) => load_proxy()?.connection_url(),
+        Ok(value) => ProxyConfig::from_url(&Zeroizing::new(value))?.active(),
+        Err(std::env::VarError::NotPresent) => load_proxy()?.active(),
         Err(std::env::VarError::NotUnicode(_)) => bail!("Неверный формат RUSTGRAM_PROXY."),
     }
 }
@@ -210,13 +245,15 @@ mod tests {
             "socks5://[::1]:1080",
             "socks5://proxy.example.org:1080",
             "socks5://user:pass@127.0.0.1:1080",
+            "http://user:pass@proxy.example.org:3128",
         ] {
             let config = ProxyConfig::from_url(valid).unwrap();
-            assert_eq!(config.connection_url().unwrap().as_deref(), Some(valid));
+            assert_eq!(config.endpoint().unwrap().as_str(), valid);
         }
         for invalid in [
             "",
-            "http://127.0.0.1:1080",
+            "https://127.0.0.1:1080",
+            "mtproxy://127.0.0.1:1080",
             "socks5://127.0.0.1:0",
             "socks5://127.0.0.1:65536",
             "socks5://example.org/path:1080",
@@ -240,15 +277,22 @@ mod tests {
         let mut config = ProxyConfig::from_url("socks5://user:pass@127.0.0.1:1080").unwrap();
         save_proxy_at(&root, &config).unwrap();
         assert_eq!(
-            load_proxy_at(&root).unwrap().connection_url().unwrap(),
-            config.connection_url().unwrap()
+            load_proxy_at(&root).unwrap().endpoint().unwrap().as_str(),
+            config.endpoint().unwrap().as_str()
         );
         config.enabled = false;
         save_proxy_at(&root, &config).unwrap();
         let saved = load_proxy_at(&root).unwrap();
-        assert!(saved.connection_url().unwrap().is_none());
+        assert!(!saved.enabled);
         assert_eq!(saved.host, "127.0.0.1");
         assert_eq!(saved.password.as_str(), "pass");
+        assert!(saved.active().unwrap().is_none());
+        config.kind = ProxyKind::Http;
+        config.enabled = true;
+        save_proxy_at(&root, &config).unwrap();
+        let saved = load_proxy_at(&root).unwrap();
+        assert!(saved.kind == ProxyKind::Http);
+        assert!(saved.endpoint().unwrap().starts_with("http://"));
         #[cfg(unix)]
         assert_eq!(
             fs::metadata(root.join(FILE)).unwrap().permissions().mode() & 0o777,

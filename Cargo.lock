@@ -3543,6 +3543,7 @@ dependencies = [
  "base64",
  "directories",
  "eframe",
+ "getrandom 0.4.3",
  "grammers-client",
  "grammers-mtsender",
  "grammers-session",

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+mod proxy;
+
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
@@ -130,6 +132,7 @@ async fn account(
 ) -> Result<AccountEnd> {
     let storage = Storage::open()?;
     let session = Arc::new(SqliteSession::open(&storage.session_path).await?);
+    let transport = proxy::TransportProxy::prepare(crate::settings::effective_proxy()?).await?;
     let SenderPool {
         runner,
         handle,
@@ -140,19 +143,29 @@ async fn account(
         ConnectionParams {
             app_version: format!("RustGram {}", env!("CARGO_PKG_VERSION")),
             retry_policy: Box::new(NoRetries),
-            proxy_url: crate::settings::effective_proxy()?,
+            proxy_url: transport.url(),
             ..Default::default()
         },
     );
     let client = Client::new(handle.clone());
     let mut task = tokio::spawn(runner.run());
     let result = async {
+        let started = std::time::Instant::now();
+        let authorized = request(client.is_authorized())
+            .await
+            .context("Не удалось установить MTProto-соединение с Telegram.")?;
+        events.emit(Event::ConnectionChecked {
+            mode: transport.label(),
+            elapsed_ms: started.elapsed().as_millis(),
+        }).await?;
         let mut buffered = VecDeque::new();
+        if !authorized {
         match auth::authenticate(&client, &credentials, &session, &mut updates, &mut buffered, commands, events).await? {
             auth::Outcome::Authorized => {},
             auth::Outcome::Cancelled => return Ok(AccountEnd::Cancelled),
             auth::Outcome::Reconnect => return Ok(AccountEnd::Reconnect),
             auth::Outcome::Closed => return Ok(AccountEnd::Closed),
+        }
         }
         drop(credentials);
         events.emit(Event::Stage(Stage::Ready)).await?;
@@ -228,6 +241,7 @@ async fn account(
     }
     drop(client);
     drop(handle);
+    drop(transport);
     drop(session);
     if matches!(result, Ok(AccountEnd::SignedOut)) {
         storage.remove_session()?;

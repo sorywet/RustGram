@@ -77,13 +77,30 @@ impl RustGram {
             .resizable(false)
             .default_width(360.0)
             .show(context, |ui| {
-                ui.label("Прямое соединение или пользовательский SOCKS5");
+                ui.label("Прямое соединение или пользовательский прокси");
+                if let Some((mode, elapsed_ms)) = self.connection_check {
+                    ui.label(format!("Последняя проверка: {mode}, {elapsed_ms} мс"));
+                } else {
+                    ui.weak("MTProto-соединение ещё не подтверждено.");
+                }
                 if overridden {
                     ui.label("Прокси задан переменной RUSTGRAM_PROXY. Уберите её при запуске.");
                 }
                 ui.add_enabled_ui(!overridden && self.pending == 0, |ui| {
-                    ui.checkbox(&mut config.enabled, "Использовать прокси SOCKS5");
+                    ui.checkbox(&mut config.enabled, "Использовать прокси");
                     ui.add_enabled_ui(config.enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut config.kind,
+                                crate::settings::ProxyKind::Socks5,
+                                "SOCKS5",
+                            );
+                            ui.selectable_value(
+                                &mut config.kind,
+                                crate::settings::ProxyKind::Http,
+                                "HTTP",
+                            );
+                        });
                         let label = ui.label("Сервер");
                         ui.text_edit_singleline(&mut config.host)
                             .labelled_by(label.id);
@@ -98,6 +115,9 @@ impl RustGram {
                             .labelled_by(label.id);
                     });
                     ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
+                    if config.kind == crate::settings::ProxyKind::Http {
+                        ui.weak("HTTP CONNECT без TLS: данные авторизации прокси передаются открыто.");
+                    }
                     if ui.button("Сохранить и переподключиться").clicked()
                     {
                         match crate::settings::save_proxy(&config) {

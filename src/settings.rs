@@ -11,7 +11,7 @@ use directories::ProjectDirs;
 
 mod proxy;
 
-pub use proxy::{ProxyConfig, effective_proxy, load_proxy, save_proxy};
+pub use proxy::{ProxyConfig, ProxyKind, effective_proxy, load_proxy, save_proxy};
 
 use crate::model::Credentials;
 use zeroize::Zeroizing;

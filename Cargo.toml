@@ -13,11 +13,12 @@ anyhow = "1"
 base64 = "0.22"
 directories = "6"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+getrandom = "=0.4.3"
 grammers-client = { version = "=0.12.0", default-features = false }
 grammers-mtsender = { version = "=0.12.0", features = ["proxy"] }
 grammers-session = "=0.12.0"
 qrcode = { version = "0.14.1", default-features = false }
-tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros", "io-util"] }
 zeroize = "1"
 
 [dev-dependencies]

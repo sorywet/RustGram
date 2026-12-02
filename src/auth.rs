@@ -29,9 +29,6 @@ pub async fn authenticate(
     commands: &mut mpsc::Receiver<Command>,
     events: &Emitter,
 ) -> Result<Outcome> {
-    if request(client.is_authorized()).await? {
-        return Ok(Outcome::Authorized);
-    }
     events.emit(Event::Stage(Stage::Phone)).await?;
     events.emit(Event::Done).await?;
     let mut login = None;

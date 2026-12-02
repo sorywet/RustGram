@@ -177,6 +177,10 @@ pub enum Command {
 
 pub enum Event {
     Stage(Stage),
+    ConnectionChecked {
+        mode: &'static str,
+        elapsed_ms: u128,
+    },
     QrCode {
         url: Zeroizing<String>,
         expires: i32,
