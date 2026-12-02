@@ -13,7 +13,10 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
-use tokio_rustls::{TlsConnector, rustls::{self, ClientConfig, RootCertStore, pki_types::ServerName}};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{self, ClientConfig, RootCertStore, pki_types::ServerName},
+};
 use zeroize::Zeroizing;
 
 use crate::settings::{ProxyConfig, ProxyKind};
@@ -46,7 +49,11 @@ impl TransportProxy {
         config.endpoint()?;
         let address = config.address()?;
         let tls = if config.kind == ProxyKind::Https {
-            let host = config.host.trim().trim_start_matches('[').trim_end_matches(']');
+            let host = config
+                .host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
             let name = ServerName::try_from(host.to_owned())
                 .map_err(|_| anyhow::anyhow!("Неверное имя TLS-сервера прокси."))?;
             let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -110,10 +117,11 @@ struct HttpProxy {
 }
 
 fn tls_connector(roots: RootCertStore) -> Result<TlsConnector> {
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
@@ -217,7 +225,10 @@ async fn connect_http(state: &HttpProxy, target: SocketAddr) -> Result<Box<dyn T
     let socket = TcpStream::connect(&state.address).await?;
     let mut socket: Box<dyn Tunnel> = match &state.tls {
         Some((name, connector)) => Box::new(
-            connector.connect(name.clone(), socket).await.context("TLS-сертификат HTTPS-прокси не подтверждён или соединение прервано.")?,
+            connector
+                .connect(name.clone(), socket)
+                .await
+                .context("TLS-сертификат HTTPS-прокси не подтверждён или соединение прервано.")?,
         ),
         None => Box::new(socket),
     };
@@ -338,25 +349,34 @@ mod tests {
     async fn https_connect_validates_certificate_and_never_downgrades() {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let decode = |value: &str| general_purpose::STANDARD.decode(value).unwrap();
-        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions().unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(decode(TEST_CERT))],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(decode(TEST_KEY))),
-            ).unwrap();
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(decode(TEST_CERT))],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(decode(TEST_KEY))),
+        )
+        .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for accepted in [true, false, false] {
                 let (socket, _) = listener.accept().await.unwrap();
-                let result = timeout(Duration::from_secs(5), acceptor.accept(socket)).await.unwrap();
+                let result = timeout(Duration::from_secs(5), acceptor.accept(socket))
+                    .await
+                    .unwrap();
                 if accepted {
                     let mut socket = result.unwrap();
                     let header = read_header(&mut socket).await;
                     assert!(header.starts_with(b"CONNECT 192.0.2.1:443 HTTP/1.1\r\n"));
-                    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\nhello").await.unwrap();
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\n\r\nhello")
+                        .await
+                        .unwrap();
                     socket.shutdown().await.unwrap();
                 } else {
                     assert!(result.is_err());
@@ -370,18 +390,37 @@ mod tests {
             address: address.to_string(),
             authorization: Some(Zeroizing::new("dTpw".into())),
             token: Zeroizing::new("token".into()),
-            tls: Some((ServerName::try_from("localhost").unwrap(), connector.clone())),
+            tls: Some((
+                ServerName::try_from("localhost").unwrap(),
+                connector.clone(),
+            )),
         };
         let target = "192.0.2.1:443".parse().unwrap();
-        let mut tunnel = timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().unwrap();
+        let mut tunnel = timeout(Duration::from_secs(5), connect_http(&state, target))
+            .await
+            .unwrap()
+            .unwrap();
         let mut hello = [0; 5];
         tunnel.read_exact(&mut hello).await.unwrap();
         assert_eq!(&hello, b"hello");
         drop(tunnel);
         state.tls = Some((ServerName::try_from("wrong.example").unwrap(), connector));
-        assert!(timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().is_err());
-        state.tls = Some((ServerName::try_from("localhost").unwrap(), tls_connector(RootCertStore::empty()).unwrap()));
-        assert!(timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().is_err());
+        assert!(
+            timeout(Duration::from_secs(5), connect_http(&state, target))
+                .await
+                .unwrap()
+                .is_err()
+        );
+        state.tls = Some((
+            ServerName::try_from("localhost").unwrap(),
+            tls_connector(RootCertStore::empty()).unwrap(),
+        ));
+        assert!(
+            timeout(Duration::from_secs(5), connect_http(&state, target))
+                .await
+                .unwrap()
+                .is_err()
+        );
         server.await.unwrap();
     }
 
