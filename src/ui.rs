@@ -427,15 +427,20 @@ impl RustGram {
                     if let Some(sessions) = &mut window.sessions {
                         if action == DeviceAction::Revoke {
                             sessions.retain(|session| session.hash != hash);
-                        } else if let Some(session) = sessions.iter_mut().find(|session| session.hash == hash) {
+                        } else if let Some(session) =
+                            sessions.iter_mut().find(|session| session.hash == hash)
+                        {
                             session.unconfirmed = false;
                         }
                     }
                 }
-                self.notice = Some(match action {
-                    DeviceAction::Revoke => "Сессия завершена.",
-                    DeviceAction::Confirm => "Сессия подтверждена.",
-                }.into());
+                self.notice = Some(
+                    match action {
+                        DeviceAction::Revoke => "Сессия завершена.",
+                        DeviceAction::Confirm => "Сессия подтверждена.",
+                    }
+                    .into(),
+                );
             }
             Event::IncomingAttention(peer) => {
                 if self.attention_enabled
@@ -922,7 +927,10 @@ impl eframe::App for RustGram {
             egui::Panel::top("status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.menu_button("☰", |ui| {
-                        if ui.add_enabled(self.pending == 0, egui::Button::new("Устройства")).clicked() {
+                        if ui
+                            .add_enabled(self.pending == 0, egui::Button::new("Устройства"))
+                            .clicked()
+                        {
                             self.open_devices();
                             ui.close();
                         }
@@ -934,7 +942,12 @@ impl eframe::App for RustGram {
                     });
                     ui.strong("RustGram");
                     if self.devices_notice
-                        && ui.add_enabled(self.pending == 0, egui::Button::new("Проверьте устройства")).clicked()
+                        && ui
+                            .add_enabled(
+                                self.pending == 0,
+                                egui::Button::new("Проверьте устройства"),
+                            )
+                            .clicked()
                     {
                         self.open_devices();
                     }

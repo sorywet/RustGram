@@ -435,7 +435,10 @@ pub enum Command {
     UsePhone,
     RefreshDialogs,
     LoadDevices,
-    ManageDevice { hash: i64, action: DeviceAction },
+    ManageDevice {
+        hash: i64,
+        action: DeviceAction,
+    },
     Reconnect,
     History {
         peer: PeerRef,
@@ -532,9 +535,15 @@ pub enum Event {
         expires: i32,
     },
     Dialogs(Vec<Dialog>),
-    Devices { sessions: Vec<DeviceSession>, ttl_days: i32 },
+    Devices {
+        sessions: Vec<DeviceSession>,
+        ttl_days: i32,
+    },
     DevicesChanged,
-    DeviceManaged { hash: i64, action: DeviceAction },
+    DeviceManaged {
+        hash: i64,
+        action: DeviceAction,
+    },
     Folders(Vec<ChatFolder>),
     FolderSaved {
         id: i32,
