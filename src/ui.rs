@@ -36,7 +36,7 @@ pub struct RustGram {
     focus_login: bool,
     intro: bool,
     configure: bool,
-    proxy_dialog: Option<crate::settings::ProxyConfig>,
+    proxy_dialog: Option<settings::ProxyEditor>,
     proxy_error: Option<String>,
     connection_check: Option<(&'static str, u128)>,
     qr: Option<qr::LoginCode>,
