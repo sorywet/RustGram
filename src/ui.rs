@@ -67,6 +67,7 @@ pub struct RustGram {
     drafts: HashMap<PeerId, String>,
     attachments: HashMap<PeerId, AttachmentDraft>,
     transfer_progress: Option<(usize, Option<usize>)>,
+    download_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     notice: Option<String>,
     reply_targets: HashMap<PeerId, i32>,
     edits: HashMap<PeerId, EditDraft>,
@@ -149,6 +150,7 @@ impl RustGram {
             drafts: HashMap::new(),
             attachments: HashMap::new(),
             transfer_progress: None,
+            download_cancel: None,
             notice: None,
             reply_targets: HashMap::new(),
             edits: HashMap::new(),
@@ -219,9 +221,13 @@ impl RustGram {
             Event::Done => {
                 self.pending = self.pending.saturating_sub(1);
                 self.transfer_progress = None;
+                self.download_cancel = None;
             }
             Event::TransferProgress { bytes, total } => {
                 self.transfer_progress = Some((bytes, total));
+            }
+            Event::DownloadCancelled => {
+                self.notice = Some("Скачивание отменено.".into());
             }
             Event::Downloaded { path } => {
                 self.notice = Some(format!("Файл сохранён: {}", path.display()));
@@ -396,6 +402,7 @@ impl RustGram {
                 self.drafts.clear();
                 self.attachments.clear();
                 self.transfer_progress = None;
+                self.download_cancel = None;
                 self.notice = None;
                 self.reply_targets.clear();
                 self.edits.clear();
@@ -419,6 +426,7 @@ impl RustGram {
             }
             Event::Disconnected => {
                 self.transfer_progress = None;
+                self.download_cancel = None;
                 self.connection_check = None;
                 self.message_search = None;
                 self.search_results = None;
@@ -437,6 +445,7 @@ impl RustGram {
         }
         if self.backend.events.is_closed() {
             self.transfer_progress = None;
+            self.download_cancel = None;
             self.connection_check = None;
             self.stage = Stage::Setup;
             self.pending = 0;
@@ -487,6 +496,12 @@ impl eframe::App for RustGram {
                 });
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if self.download_cancel.is_some()
+                    && ui.button("Отменить скачивание").clicked()
+                    && let Some(cancel) = self.download_cancel.take()
+                {
+                    let _ = cancel.send(());
                 }
                 if let Some((bytes, total)) = self.transfer_progress {
                     ui.label(format!("Скачано: {} КиБ", bytes / 1024));

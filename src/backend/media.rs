@@ -73,7 +73,7 @@ pub(super) async fn download(
                 .checked_add(chunk.len())
                 .filter(|size| *size <= FILE_LIMIT)
                 .context("Размер вложения превышает 64 МиБ.")?;
-            output.file.write_all(&chunk)?;
+            output.write_all(&chunk)?;
             events
                 .emit(Event::TransferProgress {
                     bytes: received,
@@ -113,7 +113,7 @@ fn safe_name(name: &str) -> String {
 
 struct NewDownload {
     path: PathBuf,
-    file: File,
+    file: Option<File>,
     complete: bool,
 }
 
@@ -131,13 +131,18 @@ impl NewDownload {
             .context("Не удалось создать файл загрузки.")?;
         Ok(Self {
             path: path.to_owned(),
-            file,
+            file: Some(file),
             complete: false,
         })
     }
 
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file.as_mut().context("Файл загрузки закрыт.")?.write_all(bytes)?;
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<PathBuf> {
-        self.file.sync_all()?;
+        self.file.take().context("Файл загрузки закрыт.")?.sync_all()?;
         self.complete = true;
         Ok(self.path.clone())
     }
@@ -146,6 +151,7 @@ impl NewDownload {
 impl Drop for NewDownload {
     fn drop(&mut self) {
         if !self.complete {
+            drop(self.file.take());
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -178,11 +184,11 @@ mod tests {
         fs::remove_file(&path).unwrap();
         {
             let mut download = NewDownload::create(&path).unwrap();
-            download.file.write_all(b"partial").unwrap();
+            download.write_all(b"partial").unwrap();
         }
         assert!(!path.exists());
         let mut download = NewDownload::create(&path).unwrap();
-        download.file.write_all(b"complete").unwrap();
+        download.write_all(b"complete").unwrap();
         assert_eq!(download.finish().unwrap(), path);
         assert_eq!(fs::read(&path).unwrap(), b"complete");
         fs::remove_dir_all(root).unwrap();

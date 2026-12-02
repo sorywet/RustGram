@@ -288,6 +288,7 @@ pub enum Command {
     Download {
         peer: PeerRef,
         id: i32,
+        cancel: tokio::sync::oneshot::Receiver<()>,
     },
     Edit {
         peer: PeerRef,
@@ -350,6 +351,7 @@ pub enum Event {
     Downloaded {
         path: PathBuf,
     },
+    DownloadCancelled,
     Edited {
         peer: PeerId,
         id: i32,

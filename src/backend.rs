@@ -554,13 +554,22 @@ async fn execute(
             events.emit(Event::Sent { peer: peer.id }).await?;
             events.emit(Event::Changed).await?;
         }
-        Command::Download { id, .. } => {
-            let target = message_in_peer(client, peer, id).await?;
-            let media = downloadable_media(&target).context(
-                "Скачивание этого вложения недоступно (тип, размер или защита содержимого).",
-            )?;
-            let path = media::download(client, id, &media, events).await?;
-            events.emit(Event::Downloaded { path }).await?;
+        Command::Download { id, cancel, .. } => {
+            let result = tokio::select! {
+                biased;
+                _ = cancel => None,
+                result = async {
+                    let target = message_in_peer(client, peer, id).await?;
+                    let media = downloadable_media(&target).context(
+                        "Скачивание этого вложения недоступно (тип, размер или защита содержимого).",
+                    )?;
+                    media::download(client, id, &media, events).await
+                } => Some(result),
+            };
+            match result {
+                Some(path) => events.emit(Event::Downloaded { path: path? }).await?,
+                None => events.emit(Event::DownloadCancelled).await?,
+            }
         }
         Command::Edit {
             id, original, text, ..

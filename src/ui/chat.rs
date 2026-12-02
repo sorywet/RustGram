@@ -549,7 +549,14 @@ impl RustGram {
                 MessageAction::Download => {
                     self.error = None;
                     self.notice = None;
-                    self.submit(Command::Download { peer, id });
+                    let (cancel, receiver) = tokio::sync::oneshot::channel();
+                    if self.submit(Command::Download {
+                        peer,
+                        id,
+                        cancel: receiver,
+                    }) {
+                        self.download_cancel = Some(cancel);
+                    }
                 }
             }
         }
