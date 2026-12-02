@@ -669,7 +669,10 @@ async fn execute(
         }
         Command::Browse { kind, before, .. } => {
             let messages = request(async {
-                let mut iterator = client.search_messages(peer).filter(kind.filter()).limit(PAGE_SIZE);
+                let mut iterator = client
+                    .search_messages(peer)
+                    .filter(kind.filter())
+                    .limit(PAGE_SIZE);
                 if let Some(before) = before {
                     iterator = iterator.offset_id(before);
                 }
@@ -680,13 +683,16 @@ async fn execute(
                     }
                 }
                 Ok::<_, grammers_client::InvocationError>(messages)
-            }).await?;
-            events.emit(Event::BrowseResults {
-                peer: peer.id,
-                kind,
-                before,
-                messages,
-            }).await?;
+            })
+            .await?;
+            events
+                .emit(Event::BrowseResults {
+                    peer: peer.id,
+                    kind,
+                    before,
+                    messages,
+                })
+                .await?;
         }
         Command::Search { query, .. } => {
             if query.trim().is_empty() || query.len() > 1024 {

@@ -292,9 +292,12 @@ impl RustGram {
                     self.phone.zeroize();
                     self.code.zeroize();
                     self.password.zeroize();
-                    self.resume_anchor = self.selected.filter(|_| self.historical).and_then(|peer| {
-                        self.messages.get(self.messages.len() / 2).map(|message| (peer.id, message.id))
-                    });
+                    self.resume_anchor =
+                        self.selected.filter(|_| self.historical).and_then(|peer| {
+                            self.messages
+                                .get(self.messages.len() / 2)
+                                .map(|message| (peer.id, message.id))
+                        });
                     self.messages.clear();
                     self.browse = None;
                     self.reload_history = self.selected.is_some();
@@ -380,21 +383,38 @@ impl RustGram {
                 if self.attention_enabled
                     && self.stage == Stage::Ready
                     && !self.preview_context.input(|input| input.focused)
-                    && self.dialogs.iter().any(|dialog| dialog.peer.id == peer && !dialog.muted && !dialog.self_chat)
-                    && self.last_attention.is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+                    && self
+                        .dialogs
+                        .iter()
+                        .any(|dialog| dialog.peer.id == peer && !dialog.muted && !dialog.self_chat)
+                    && self
+                        .last_attention
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
                 {
-                    self.preview_context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                    self.preview_context.send_viewport_cmd(
+                        egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ),
+                    );
                     self.last_attention = Some(Instant::now());
                 }
             }
             Event::Dialogs(dialogs) => {
                 self.dialogs = dialogs;
-                let unread: i64 = self.dialogs.iter().filter(|dialog| !dialog.muted)
-                    .map(|dialog| i64::from(dialog.unread.max(0).max(i32::from(dialog.unread_mark))))
+                let unread: i64 = self
+                    .dialogs
+                    .iter()
+                    .filter(|dialog| !dialog.muted)
+                    .map(|dialog| {
+                        i64::from(dialog.unread.max(0).max(i32::from(dialog.unread_mark)))
+                    })
                     .sum();
-                self.preview_context.send_viewport_cmd(egui::ViewportCommand::Title(
-                    if unread == 0 { "RustGram".into() } else { format!("RustGram ({unread})") }
-                ));
+                self.preview_context
+                    .send_viewport_cmd(egui::ViewportCommand::Title(if unread == 0 {
+                        "RustGram".into()
+                    } else {
+                        format!("RustGram ({unread})")
+                    }));
                 if self.external_title.is_none()
                     && self.selected.is_some_and(|peer| {
                         !self.dialogs.iter().any(|dialog| dialog.peer.id == peer.id)
@@ -473,16 +493,24 @@ impl RustGram {
             {
                 self.global_results = Some((query, hits));
             }
-            Event::BrowseResults { peer, kind, before, mut messages } => {
+            Event::BrowseResults {
+                peer,
+                kind,
+                before,
+                mut messages,
+            } => {
                 if let Some(browse) = &mut self.browse
-                    && browse.peer == peer && browse.kind == kind
-                    && (before.is_none() || browse.messages.last().map(|message| message.id) == before)
+                    && browse.peer == peer
+                    && browse.kind == kind
+                    && (before.is_none()
+                        || browse.messages.last().map(|message| message.id) == before)
                 {
                     browse.more = messages.len() == PAGE_SIZE;
                     if before.is_none() {
                         browse.messages.clear();
                     }
-                    messages.retain(|message| !browse.messages.iter().any(|old| old.id == message.id));
+                    messages
+                        .retain(|message| !browse.messages.iter().any(|old| old.id == message.id));
                     browse.messages.append(&mut messages);
                     browse.loaded = true;
                     // Retain a bounded list; the next page can still be fetched from the last ID.
@@ -645,7 +673,8 @@ impl RustGram {
                 self.browse = None;
                 self.resume_anchor = None;
                 self.last_attention = None;
-                self.preview_context.send_viewport_cmd(egui::ViewportCommand::Title("RustGram".into()));
+                self.preview_context
+                    .send_viewport_cmd(egui::ViewportCommand::Title("RustGram".into()));
                 self.account_identity = None;
                 self.reconnect_attempt = 0;
                 self.reconnect_at = None;

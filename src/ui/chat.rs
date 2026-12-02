@@ -563,7 +563,9 @@ impl RustGram {
     }
 
     fn browse_view(&mut self, ui: &mut egui::Ui, peer: PeerRef) {
-        let Some(browse) = &self.browse else { return; };
+        let Some(browse) = &self.browse else {
+            return;
+        };
         let kind = browse.kind;
         let mut requested = None;
         let mut jump = None;
@@ -574,30 +576,53 @@ impl RustGram {
             }
         });
         if !browse.loaded {
-            if ui.add_enabled(self.pending == 0, egui::Button::new("Загрузить")).clicked() {
+            if ui
+                .add_enabled(self.pending == 0, egui::Button::new("Загрузить"))
+                .clicked()
+            {
                 requested = Some(Some(None));
             }
         } else {
-            egui::ScrollArea::vertical().id_salt(("browse", peer.id, kind.label())).show(ui, |ui| {
-                for message in &browse.messages {
-                    let _ = message_bubble(ui, message, false, self.previews.get(&(peer.id, message.id)), None);
-                    if ui.add_enabled(self.pending == 0, egui::Button::new("Перейти к сообщению")).clicked() {
-                        jump = Some(message.id);
+            egui::ScrollArea::vertical()
+                .id_salt(("browse", peer.id, kind.label()))
+                .show(ui, |ui| {
+                    for message in &browse.messages {
+                        let _ = message_bubble(
+                            ui,
+                            message,
+                            false,
+                            self.previews.get(&(peer.id, message.id)),
+                            None,
+                        );
+                        if ui
+                            .add_enabled(
+                                self.pending == 0,
+                                egui::Button::new("Перейти к сообщению"),
+                            )
+                            .clicked()
+                        {
+                            jump = Some(message.id);
+                        }
                     }
-                }
-                if browse.messages.is_empty() {
-                    ui.label("Нет сообщений этой категории");
-                }
-                if browse.more && let Some(last) = browse.messages.last()
-                    && ui.add_enabled(self.pending == 0, egui::Button::new("Загрузить ещё")).clicked()
-                {
-                    requested = Some(Some(Some(last.id)));
-                }
-            });
+                    if browse.messages.is_empty() {
+                        ui.label("Нет сообщений этой категории");
+                    }
+                    if browse.more
+                        && let Some(last) = browse.messages.last()
+                        && ui
+                            .add_enabled(self.pending == 0, egui::Button::new("Загрузить ещё"))
+                            .clicked()
+                    {
+                        requested = Some(Some(Some(last.id)));
+                    }
+                });
         }
         if let Some(id) = jump {
             self.error = None;
-            if self.submit(Command::Navigate { peer, direction: HistoryDirection::Around(id) }) {
+            if self.submit(Command::Navigate {
+                peer,
+                direction: HistoryDirection::Around(id),
+            }) {
                 self.browse = None;
             }
         } else if let Some(requested) = requested {
@@ -630,7 +655,10 @@ impl RustGram {
                 ui.heading(title);
                 ui.menu_button("Медиа и закрепления", |ui| {
                     for kind in BrowseKind::ALL {
-                        if ui.add_enabled(self.pending == 0, egui::Button::new(kind.label())).clicked() {
+                        if ui
+                            .add_enabled(self.pending == 0, egui::Button::new(kind.label()))
+                            .clicked()
+                        {
                             self.error = None;
                             self.message_search = None;
                             self.search_results = None;
@@ -641,7 +669,11 @@ impl RustGram {
                                 loaded: false,
                                 more: false,
                             });
-                            self.submit(Command::Browse { peer, kind, before: None });
+                            self.submit(Command::Browse {
+                                peer,
+                                kind,
+                                before: None,
+                            });
                             ui.close();
                         }
                     }
@@ -684,7 +716,11 @@ impl RustGram {
                 self.submit(Command::Search { peer, query });
             }
         });
-        if self.browse.as_ref().is_some_and(|browse| browse.peer == peer.id) {
+        if self
+            .browse
+            .as_ref()
+            .is_some_and(|browse| browse.peer == peer.id)
+        {
             self.browse_view(ui, peer);
             return;
         }
@@ -719,7 +755,10 @@ impl RustGram {
         let mut read = None;
         let mut action = None;
         let mut scrolled = false;
-        let unread_after = self.dialogs.iter().find(|dialog| dialog.peer.id == peer.id && dialog.unread > 0)
+        let unread_after = self
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.peer.id == peer.id && dialog.unread > 0)
             .map(|dialog| dialog.read_inbox_max_id);
         let mut unread_shown = false;
         let background = if ui.visuals().dark_mode {
@@ -749,7 +788,10 @@ impl RustGram {
                 }
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for message in &self.messages {
-                    if !unread_shown && !message.outgoing && unread_after.is_some_and(|id| message.id > id) {
+                    if !unread_shown
+                        && !message.outgoing
+                        && unread_after.is_some_and(|id| message.id > id)
+                    {
                         ui.horizontal_centered(|ui| {
                             ui.separator();
                             ui.label(RichText::new("Непрочитанные сообщения").color(theme::ACCENT));
@@ -757,7 +799,10 @@ impl RustGram {
                         });
                         unread_shown = true;
                     }
-                    let quote = message.reply_to.and_then(|id| self.messages.iter().find(|candidate| candidate.id == id)).map(|candidate| candidate.text.as_str());
+                    let quote = message
+                        .reply_to
+                        .and_then(|id| self.messages.iter().find(|candidate| candidate.id == id))
+                        .map(|candidate| candidate.text.as_str());
                     let rendered = ui.scope(|ui| {
                         message_bubble(
                             ui,
@@ -809,7 +854,10 @@ impl RustGram {
                         self.scroll_target = Some(target);
                     } else {
                         self.error = None;
-                        self.submit(Command::Navigate { peer, direction: HistoryDirection::Around(target) });
+                        self.submit(Command::Navigate {
+                            peer,
+                            direction: HistoryDirection::Around(target),
+                        });
                     }
                 }
                 MessageAction::Edit => {
@@ -1121,8 +1169,19 @@ fn message_bubble(
                     }
                     let mut action = None;
                     if let Some(id) = message.reply_to {
-                        let quote: String = quote.unwrap_or("Ответ на сообщение").chars().take(100).collect();
-                        if ui.add_enabled(actions_enabled, egui::Button::new(RichText::new(quote).size(12.0).color(date_color)).wrap())
+                        let quote: String = quote
+                            .unwrap_or("Ответ на сообщение")
+                            .chars()
+                            .take(100)
+                            .collect();
+                        if ui
+                            .add_enabled(
+                                actions_enabled,
+                                egui::Button::new(
+                                    RichText::new(quote).size(12.0).color(date_color),
+                                )
+                                .wrap(),
+                            )
                             .clicked()
                         {
                             action = Some(MessageAction::Jump(id));
