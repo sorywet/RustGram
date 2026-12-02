@@ -206,6 +206,23 @@ async fn account(
                             Ok(_) => { signed_out = true; break; }
                             Err(error) => events.error(error).await?,
                         }
+                    } else if let Command::Read { peer, max_id } = command {
+                        let confirmed = match newest.as_ref().filter(|message| {
+                            message.peer_id() == peer.id && message.id() == max_id
+                        }) {
+                            Some(message) => match request(message.mark_as_read()).await {
+                                Ok(()) => true,
+                                Err(error) => {
+                                    events.error(error).await?;
+                                    false
+                                }
+                            },
+                            None => false,
+                        };
+                        events.emit(Event::ReadResult { peer: peer.id, max_id, confirmed }).await?;
+                        if confirmed {
+                            events.emit(Event::DialogsChanged).await?;
+                        }
                     } else if let Err(error) = execute(&client, command, &mut peers, &mut newest, &mut dialog_limit, events).await {
                         events.error(error).await?;
                     }
@@ -213,7 +230,34 @@ async fn account(
                 }
                 update = stream.next() => {
                     match update? {
-                        Update::NewMessage(_) | Update::MessageEdited(_) | Update::MessageDeleted(_) => {
+                        Update::NewMessage(message) => {
+                            let peer = message.peer_id();
+                            if let Some(reference) = message.peer_ref().await.map_err(anyhow::Error::from_boxed)? {
+                                peers.insert(peer, reference);
+                            }
+                            events.emit(Event::MessageUpdated {
+                                peer,
+                                message: ChatMessage::from(&*message),
+                                edited: false,
+                            }).await?;
+                        }
+                        Update::MessageEdited(message) => {
+                            events.emit(Event::MessageUpdated {
+                                peer: message.peer_id(),
+                                message: ChatMessage::from(&*message),
+                                edited: true,
+                            }).await?;
+                        }
+                        Update::MessageDeleted(deletion) => {
+                            events.emit(Event::RemoteDeleted {
+                                channel_id: deletion.channel_id(),
+                                ids: deletion.into_messages(),
+                            }).await?;
+                        }
+                        Update::Raw(raw) if matches!(&raw.raw,
+                            grammers_client::tl::enums::Update::MessageReactions(_)
+                            | grammers_client::tl::enums::Update::PinnedMessages(_)
+                            | grammers_client::tl::enums::Update::PinnedChannelMessages(_)) => {
                             events.emit(Event::Changed).await?;
                         }
                         Update::Raw(raw) if chats::affects_dialogs(&raw.raw) => {
@@ -440,7 +484,6 @@ async fn execute(
         | Command::PreviewPhoto { peer, .. }
         | Command::Edit { peer, .. }
         | Command::Delete { peer, .. }
-        | Command::Read { peer, .. }
         | Command::Search { peer, .. }
         | Command::Typing(peer) => *peers
             .get(&peer.id)
@@ -626,15 +669,6 @@ async fn execute(
                 .context("Удаление не подтверждено. Проверьте историю перед повтором.")?;
             events.emit(Event::Deleted { peer: peer.id, id }).await?;
             events.emit(Event::Changed).await?;
-        }
-        Command::Read { max_id, .. } => {
-            if let Some(message) = newest
-                .as_ref()
-                .filter(|message| message.peer_id() == peer.id && message.id() == max_id)
-            {
-                request(message.mark_as_read()).await?;
-                events.emit(Event::DialogsChanged).await?;
-            }
         }
         Command::Typing(_) => {
             tokio::time::timeout(

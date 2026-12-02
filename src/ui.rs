@@ -79,6 +79,8 @@ pub struct RustGram {
     reload_history: bool,
     older_available: bool,
     read: Option<(PeerId, i32)>,
+    read_in_flight: Option<(PeerId, i32)>,
+    read_retry_after: Option<Instant>,
     last_typing: Option<Instant>,
 }
 
@@ -164,6 +166,8 @@ impl RustGram {
             reload_history: false,
             older_available: true,
             read: None,
+            read_in_flight: None,
+            read_retry_after: None,
             last_typing: None,
         }
     }
@@ -202,6 +206,8 @@ impl RustGram {
                 self.error = None;
                 if stage == Stage::Ready {
                     self.read = None;
+                    self.read_in_flight = None;
+                    self.read_retry_after = None;
                     self.phone.zeroize();
                     self.code.zeroize();
                     self.password.zeroize();
@@ -390,12 +396,62 @@ impl RustGram {
                     self.delete_confirmation = None;
                 }
             }
+            Event::MessageUpdated { peer, message, edited } => {
+                self.dialogs_dirty = true;
+                self.global_results = None;
+                if self.selected.is_some_and(|selected| selected.id == peer) {
+                    self.search_results = None;
+                    self.previews.remove(&(peer, message.id));
+                    if let Some(existing) = self.messages.iter_mut().find(|item| item.id == message.id) {
+                        *existing = message;
+                    } else if !edited && !self.historical {
+                        // Reload latest history instead of assuming this event fills every gap.
+                        self.dirty = true;
+                    }
+                }
+            }
+            Event::RemoteDeleted { channel_id, ids } => {
+                use grammers_session::types::PeerKind;
+                let matches_peer = |peer: PeerId| match channel_id {
+                    Some(channel) => peer.kind() == PeerKind::Channel && peer.bare_id() == Some(channel),
+                    None => peer.kind() != PeerKind::Channel,
+                };
+                self.previews.retain(|(peer, id), _| !matches_peer(*peer) || !ids.contains(id));
+                self.reply_targets.retain(|peer, id| !matches_peer(*peer) || !ids.contains(id));
+                self.edits.retain(|peer, draft| !matches_peer(*peer) || !ids.contains(&draft.id));
+                if self.delete_confirmation.is_some_and(|(peer, id)| matches_peer(peer) && ids.contains(&id)) {
+                    self.delete_confirmation = None;
+                }
+                if self.selected.is_some_and(|selected| matches_peer(selected.id)) {
+                    self.messages.retain(|message| !ids.contains(&message.id));
+                    self.search_results = None;
+                    self.dirty |= !self.historical;
+                }
+                self.global_results = None;
+                self.dialogs_dirty = true;
+            }
+            Event::ReadResult { peer, max_id, confirmed } => {
+                if self.read_in_flight == Some((peer, max_id)) {
+                    self.read_in_flight = None;
+                    if confirmed {
+                        self.read = Some((peer, max_id));
+                        self.read_retry_after = None;
+                    } else {
+                        self.read_retry_after = Some(Instant::now() + Duration::from_secs(5));
+                        self.reload_history = self.selected.is_some_and(|selected| selected.id == peer)
+                            && !self.historical;
+                    }
+                }
+            }
             Event::Changed => {
                 self.previews.clear();
                 self.dirty = true;
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.read = None;
+                self.read_in_flight = None;
+                self.read_retry_after = None;
                 self.previews.clear();
                 self.connection_check = None;
                 self.stage = Stage::Setup;
@@ -446,6 +502,8 @@ impl RustGram {
                 self.connect_after_proxy_change();
             }
             Event::Disconnected => {
+                self.read_in_flight = None;
+                self.read_retry_after = None;
                 self.previews.clear();
                 self.transfer_progress = None;
                 self.download_cancel = None;
@@ -705,6 +763,59 @@ mod tests {
         app.apply_event(Event::Sent { peer: peer.id });
         assert!(app.attachments.is_empty());
         assert!(app.drafts[&peer.id].is_empty());
+    }
+
+    #[test]
+    fn remote_edits_and_deletions_update_historical_window_without_replacing_it() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.historical = true;
+        app.messages = vec![test_message(7), test_message(8)];
+        let mut edited = test_message(7);
+        edited.text = "Изменено".into();
+        app.apply_event(Event::MessageUpdated {
+            peer: peer.id,
+            message: edited,
+            edited: true,
+        });
+        assert_eq!(app.messages[0].text, "Изменено");
+        app.apply_event(Event::RemoteDeleted {
+            channel_id: Some(1),
+            ids: vec![7],
+        });
+        assert_eq!(app.messages.len(), 2);
+        app.apply_event(Event::RemoteDeleted {
+            channel_id: None,
+            ids: vec![7],
+        });
+        assert_eq!(app.messages[0].id, 8);
+        assert!(app.historical && !app.dirty);
+    }
+
+    #[test]
+    fn read_receipt_only_advances_after_confirmation() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.selected = Some(peer);
+        app.read_in_flight = Some((peer.id, 9));
+        app.apply_event(Event::ReadResult {
+            peer: peer.id,
+            max_id: 9,
+            confirmed: false,
+        });
+        assert!(app.read.is_none() && app.read_in_flight.is_none());
+        assert!(app.read_retry_after.is_some());
+        app.read_in_flight = Some((peer.id, 9));
+        app.apply_event(Event::ReadResult {
+            peer: peer.id,
+            max_id: 9,
+            confirmed: true,
+        });
+        assert_eq!(app.read, Some((peer.id, 9)));
+        assert!(app.read_retry_after.is_none());
     }
 
     #[test]

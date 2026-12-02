@@ -372,6 +372,20 @@ pub enum Event {
         peer: PeerId,
         id: i32,
     },
+    MessageUpdated {
+        peer: PeerId,
+        message: ChatMessage,
+        edited: bool,
+    },
+    RemoteDeleted {
+        channel_id: Option<i64>,
+        ids: Vec<i32>,
+    },
+    ReadResult {
+        peer: PeerId,
+        max_id: i32,
+        confirmed: bool,
+    },
     Changed,
     Error(String),
     Done,

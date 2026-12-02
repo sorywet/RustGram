@@ -578,10 +578,15 @@ impl RustGram {
             && !self.historical
             && read == newest
             && ui.ctx().input(|input| input.focused)
-            && self.read != read.map(|id| (peer.id, id))
+            && self.read != Some((peer.id, max_id))
+            && self.read_in_flight.is_none()
+            && self.read_retry_after.is_none_or(|retry| Instant::now() >= retry)
             && self.submit(Command::Read { peer, max_id })
         {
-            self.read = Some((peer.id, max_id));
+            self.read_in_flight = Some((peer.id, max_id));
+        }
+        if let Some(retry) = self.read_retry_after.filter(|retry| *retry > Instant::now()) {
+            ui.ctx().request_repaint_after(retry.saturating_duration_since(Instant::now()));
         }
     }
 }
