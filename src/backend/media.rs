@@ -8,7 +8,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose};
-use grammers_client::{Client, media::{Media, Uploaded}, message::InputMessage, tl};
+use grammers_client::{
+    Client,
+    media::{Media, Uploaded},
+    message::InputMessage,
+    tl,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{Emitter, request};
@@ -116,7 +121,12 @@ pub(super) async fn prepare_file(
     let big = size > BIG_FILE_THRESHOLD;
     let mut checksum = md5::Context::new();
     let mut sent = 0;
-    events.emit(Event::UploadProgress { bytes: 0, total: size }).await?;
+    events
+        .emit(Event::UploadProgress {
+            bytes: 0,
+            total: size,
+        })
+        .await?;
     for index in 0..parts {
         let bytes = read_part(&mut file, size - sent).await?;
         let length = bytes.len();
@@ -126,37 +136,54 @@ pub(super) async fn prepare_file(
                 file_part: index,
                 file_total_parts: parts,
                 bytes,
-            })).await?
+            }))
+            .await?
         } else {
             checksum.consume(&bytes);
             request(client.invoke(&tl::functions::upload::SaveFilePart {
                 file_id,
                 file_part: index,
                 bytes,
-            })).await?
+            }))
+            .await?
         };
         if !accepted {
             bail!("Telegram не подтвердил сохранение части файла.");
         }
         sent += length;
-        events.emit(Event::UploadProgress { bytes: sent, total: size }).await?;
+        events
+            .emit(Event::UploadProgress {
+                bytes: sent,
+                total: size,
+            })
+            .await?;
     }
     if sent != size || file.metadata().await?.len() != info.len() {
         bail!("Размер файла изменился во время загрузки.");
     }
     let raw = if big {
-        tl::types::InputFileBig { id: file_id, parts, name }.into()
+        tl::types::InputFileBig {
+            id: file_id,
+            parts,
+            name,
+        }
+        .into()
     } else {
         tl::types::InputFile {
             id: file_id,
             parts,
             name,
             md5_checksum: format!("{:x}", checksum.finalize()),
-        }.into()
+        }
+        .into()
     };
     let uploaded = Uploaded::from_raw(raw);
     let input = InputMessage::new().text(caption).reply_to(reply_to);
-    Ok(if photo { input.photo(uploaded) } else { input.document(uploaded) })
+    Ok(if photo {
+        input.photo(uploaded)
+    } else {
+        input.document(uploaded)
+    })
 }
 
 pub(super) async fn download(
@@ -191,7 +218,12 @@ pub(super) async fn download(
             break;
         }
         output.write_all(&chunk)?;
-        events.emit(Event::TransferProgress { bytes: received, total }).await?;
+        events
+            .emit(Event::TransferProgress {
+                bytes: received,
+                total,
+            })
+            .await?;
     }
     if received == 0 || total.is_some_and(|size| size != received) {
         bail!("Загрузка неполная или медиа недоступно.");
@@ -279,7 +311,10 @@ mod tests {
     async fn part_reader_is_bounded_and_rejects_truncation() {
         let data = vec![42; PART_SIZE + 3];
         let mut reader = std::io::Cursor::new(data);
-        assert_eq!(read_part(&mut reader, PART_SIZE + 3).await.unwrap().len(), PART_SIZE);
+        assert_eq!(
+            read_part(&mut reader, PART_SIZE + 3).await.unwrap().len(),
+            PART_SIZE
+        );
         assert_eq!(read_part(&mut reader, 3).await.unwrap(), [42; 3]);
         assert!(read_part(&mut reader, 1).await.is_err());
         assert_eq!(part_count(1).unwrap(), 1);
