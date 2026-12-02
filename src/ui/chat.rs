@@ -355,6 +355,7 @@ impl RustGram {
                 self.reply_targets.remove(&peer.id);
             }
         } else if send {
+            let mut upload_cancel = None;
             let command = if let Some(edit) = self.edits.get(&peer.id) {
                 Command::Edit {
                     peer,
@@ -363,12 +364,15 @@ impl RustGram {
                     text: edit.text.clone(),
                 }
             } else if let Some(attachment) = self.attachments.get(&peer.id) {
+                let (cancel, receiver) = tokio::sync::oneshot::channel();
+                upload_cancel = Some(cancel);
                 Command::SendFile {
                     peer,
                     path: attachment.path.trim().into(),
                     caption: self.drafts.get(&peer.id).cloned().unwrap_or_default(),
                     photo: attachment.photo,
                     reply_to: reply,
+                    cancel: receiver,
                 }
             } else {
                 Command::Send {
@@ -385,7 +389,9 @@ impl RustGram {
             match valid {
                 Ok(()) => {
                     self.error = None;
-                    self.submit(command);
+                    if self.submit(command) && upload_cancel.is_some() {
+                        self.transfer_cancel = upload_cancel;
+                    }
                 }
                 Err(error) => self.error = Some(error.into()),
             }
@@ -894,7 +900,7 @@ impl RustGram {
                         id,
                         cancel: receiver,
                     }) {
-                        self.download_cancel = Some(cancel);
+                        self.transfer_cancel = Some(cancel);
                     }
                 }
                 MessageAction::Download => {
@@ -906,7 +912,7 @@ impl RustGram {
                         id,
                         cancel: receiver,
                     }) {
-                        self.download_cancel = Some(cancel);
+                        self.transfer_cancel = Some(cancel);
                     }
                 }
             }

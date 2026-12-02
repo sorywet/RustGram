@@ -3,13 +3,15 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose};
 use grammers_client::{Client, media::Media, message::InputMessage};
-use grammers_session::types::PeerRef;
+use tokio::io::{AsyncRead, ReadBuf};
 
 use super::{Emitter, request};
 use crate::model::{Event, FILE_LIMIT};
@@ -66,32 +68,78 @@ fn decode_preview(bytes: &[u8]) -> Result<eframe::egui::ColorImage> {
     ))
 }
 
-pub(super) async fn send_file(
+pub(super) async fn prepare_file(
     client: &Client,
-    peer: PeerRef,
     path: &Path,
     caption: String,
     photo: bool,
     reply_to: Option<i32>,
-) -> Result<()> {
-    let info = fs::metadata(path).context("Не удалось открыть выбранный файл.")?;
+    events: &Emitter,
+) -> Result<InputMessage> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .context("Не удалось открыть выбранный файл.")?;
+    let info = file.metadata().await?;
     if !info.is_file() || info.len() == 0 || info.len() > FILE_LIMIT as u64 {
         bail!("Выберите обычный непустой файл размером до 64 МиБ.");
     }
-    let uploaded = tokio::time::timeout(TRANSFER_TIMEOUT, client.upload_file(path))
+    let size = info.len() as usize;
+    let name = path.file_name().and_then(|name| name.to_str())
+        .context("Недопустимое имя файла.")?.to_owned();
+    let mut reader = ProgressReader {
+        file,
+        events,
+        read: 0,
+        reported: 0,
+        total: size,
+    };
+    events.emit(Event::UploadProgress { bytes: 0, total: size }).await?;
+    let uploaded = tokio::time::timeout(TRANSFER_TIMEOUT, client.upload_stream(&mut reader, size, name))
         .await
         .context("Загрузка файла не завершилась за 180 секунд.")?
         .context("Не удалось загрузить файл в Telegram.")?;
+    if reader.read != size {
+        bail!("Размер файла изменился во время загрузки.");
+    }
     let input = InputMessage::new().text(caption).reply_to(reply_to);
-    let input = if photo {
+    Ok(if photo {
         input.photo(uploaded)
     } else {
         input.document(uploaded)
-    };
-    request(client.send_message(peer, input))
-        .await
-        .context("Отправка файла не подтверждена. Проверьте историю перед повтором.")?;
-    Ok(())
+    })
+}
+
+struct ProgressReader<'a> {
+    file: tokio::fs::File,
+    events: &'a Emitter,
+    read: usize,
+    reported: usize,
+    total: usize,
+}
+
+impl AsyncRead for ProgressReader<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buffer.filled().len();
+        let result = Pin::new(&mut self.file).poll_read(context, buffer);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            self.read += buffer.filled().len() - before;
+            if self.read == self.total || self.read.saturating_sub(self.reported) >= 256 * 1024 {
+                // These are bytes read for upload, not server-confirmed message delivery.
+                if self.events.sender.try_send(Event::UploadProgress {
+                    bytes: self.read.min(self.total),
+                    total: self.total,
+                }).is_ok() {
+                    self.reported = self.read;
+                    self.events.context.request_repaint();
+                }
+            }
+        }
+        result
+    }
 }
 
 pub(super) async fn download(

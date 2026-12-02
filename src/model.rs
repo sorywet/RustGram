@@ -458,6 +458,7 @@ pub enum Command {
         caption: String,
         photo: bool,
         reply_to: Option<i32>,
+        cancel: tokio::sync::oneshot::Receiver<()>,
     },
     PreviewPhoto {
         peer: PeerRef,
@@ -554,6 +555,11 @@ pub enum Event {
         bytes: usize,
         total: Option<usize>,
     },
+    UploadProgress {
+        bytes: usize,
+        total: usize,
+    },
+    UploadCommitting,
     Downloaded {
         path: PathBuf,
     },

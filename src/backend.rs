@@ -737,16 +737,36 @@ async fn execute(
             caption,
             photo,
             reply_to,
+            mut cancel,
             ..
         } => {
-            validate_caption(&caption).map_err(anyhow::Error::msg)?;
-            if let Some(id) = reply_to {
-                let target = message_in_peer(client, peer, id).await?;
-                if !can_reply(&target) {
-                    bail!("На это сообщение нельзя ответить.");
-                }
+            let input = tokio::select! {
+                biased;
+                _ = &mut cancel => None,
+                result = async {
+                    validate_caption(&caption).map_err(anyhow::Error::msg)?;
+                    if let Some(id) = reply_to {
+                        let target = message_in_peer(client, peer, id).await?;
+                        if !can_reply(&target) {
+                            bail!("На это сообщение нельзя ответить.");
+                        }
+                    }
+                    media::prepare_file(client, &path, caption, photo, reply_to, events).await
+                } => Some(result),
+            };
+            let Some(input) = input else {
+                return events.emit(Event::DownloadCancelled).await;
+            };
+            let input = input?;
+            // Once the send RPC starts its outcome may be unknown. Never cancel it
+            // or automatically retry it, since Telegram may already have accepted it.
+            if !matches!(cancel.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)) {
+                return events.emit(Event::DownloadCancelled).await;
             }
-            media::send_file(client, peer, &path, caption, photo, reply_to).await?;
+            events.emit(Event::UploadCommitting).await?;
+            request(client.send_message(peer, input))
+                .await
+                .context("Отправка файла не подтверждена. Проверьте историю перед повтором.")?;
             events.emit(Event::Sent { peer: peer.id }).await?;
             events.emit(Event::Changed).await?;
         }

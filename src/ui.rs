@@ -97,7 +97,9 @@ pub struct RustGram {
     drafts: HashMap<PeerId, String>,
     attachments: HashMap<PeerId, AttachmentDraft>,
     transfer_progress: Option<(usize, Option<usize>)>,
-    download_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    upload_progress: Option<(usize, usize)>,
+    upload_committing: bool,
+    transfer_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     previews: HashMap<(PeerId, i32), egui::TextureHandle>,
     preview_context: egui::Context,
     notice: Option<String>,
@@ -195,7 +197,9 @@ impl RustGram {
             drafts: HashMap::new(),
             attachments: HashMap::new(),
             transfer_progress: None,
-            download_cancel: None,
+            upload_progress: None,
+            upload_committing: false,
+            transfer_cancel: None,
             previews: HashMap::new(),
             preview_context: context.clone(),
             notice: None,
@@ -320,10 +324,19 @@ impl RustGram {
             Event::Done => {
                 self.pending = self.pending.saturating_sub(1);
                 self.transfer_progress = None;
-                self.download_cancel = None;
+                self.upload_progress = None;
+                self.upload_committing = false;
+                self.transfer_cancel = None;
             }
             Event::TransferProgress { bytes, total } => {
                 self.transfer_progress = Some((bytes, total));
+            }
+            Event::UploadProgress { bytes, total } => {
+                self.upload_progress = Some((bytes, total));
+            }
+            Event::UploadCommitting => {
+                self.transfer_cancel = None;
+                self.upload_committing = true;
             }
             Event::PhotoPreview { peer, id, image } => {
                 if self.previews.len() >= 24
@@ -710,7 +723,9 @@ impl RustGram {
                 self.drafts.clear();
                 self.attachments.clear();
                 self.transfer_progress = None;
-                self.download_cancel = None;
+                self.upload_progress = None;
+                self.upload_committing = false;
+                self.transfer_cancel = None;
                 self.notice = None;
                 self.reply_targets.clear();
                 self.edits.clear();
@@ -744,7 +759,9 @@ impl RustGram {
                 self.read_retry_after = None;
                 self.previews.clear();
                 self.transfer_progress = None;
-                self.download_cancel = None;
+                self.upload_progress = None;
+                self.upload_committing = false;
+                self.transfer_cancel = None;
                 self.connection_check = None;
                 self.message_search = None;
                 self.search_results = None;
@@ -765,7 +782,9 @@ impl RustGram {
         if self.backend.events.is_closed() {
             self.previews.clear();
             self.transfer_progress = None;
-            self.download_cancel = None;
+            self.upload_progress = None;
+            self.upload_committing = false;
+            self.transfer_cancel = None;
             self.connection_check = None;
             self.stage = Stage::Setup;
             self.pending = 0;
@@ -846,11 +865,17 @@ impl eframe::App for RustGram {
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
-                if self.download_cancel.is_some()
+                if self.transfer_cancel.is_some()
                     && ui.button("Отменить передачу").clicked()
-                    && let Some(cancel) = self.download_cancel.take()
+                    && let Some(cancel) = self.transfer_cancel.take()
                 {
                     let _ = cancel.send(());
+                }
+                if self.upload_committing {
+                    ui.label("Ожидание подтверждения отправки Telegram…");
+                } else if let Some((bytes, total)) = self.upload_progress {
+                    ui.label(format!("Подготовлено к загрузке: {} / {} КиБ", bytes / 1024, total / 1024));
+                    ui.add(egui::ProgressBar::new(bytes as f32 / total.max(1) as f32));
                 }
                 if let Some((bytes, total)) = self.transfer_progress {
                     ui.label(format!("Скачано: {} КиБ", bytes / 1024));
@@ -1117,6 +1142,28 @@ mod tests {
         assert_eq!(app.reply_targets.get(&peer.id), Some(&7));
         app.apply_event(Event::Stage(Stage::Ready));
         assert!(app.reload_history);
+    }
+
+    #[test]
+    fn upload_cancellation_preserves_attachment_and_committing_disables_cancel() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.attachments.insert(peer.id, AttachmentDraft {
+            path: "photo.jpg".into(),
+            photo: true,
+        });
+        app.drafts.insert(peer.id, "Подпись".into());
+        let (cancel, _receiver) = tokio::sync::oneshot::channel();
+        app.transfer_cancel = Some(cancel);
+        app.apply_event(Event::UploadProgress { bytes: 1024, total: 2048 });
+        app.apply_event(Event::UploadCommitting);
+        assert!(app.transfer_cancel.is_none() && app.upload_committing);
+        app.apply_event(Event::DownloadCancelled);
+        app.apply_event(Event::Done);
+        assert!(app.upload_progress.is_none() && !app.upload_committing);
+        assert!(app.attachments.contains_key(&peer.id));
+        assert_eq!(app.drafts[&peer.id], "Подпись");
     }
 
     #[test]
