@@ -20,6 +20,6 @@ jobs:
       - name: Install Rust tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: cargo +stable test --locked
+      - run: cargo +stable clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo +stable test --all-features --locked
       - run: cargo +stable build --release --locked

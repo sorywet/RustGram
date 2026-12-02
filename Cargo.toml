@@ -8,13 +8,18 @@ description = "An experimental desktop client for Telegram, written in Rust"
 repository = "https://github.com/sorywet/RustGram"
 publish = false
 
+[features]
+telegram-test-api = []
+
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 directories = "6"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
-grammers-client = { version = "0.12", default-features = false }
-grammers-mtsender = "0.12"
-grammers-session = "0.12"
+grammers-client = { version = "=0.12.0", default-features = false }
+grammers-mtsender = { version = "=0.12.0", features = ["proxy"] }
+grammers-session = "=0.12.0"
+qrcode = { version = "0.14.1", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
 zeroize = "1"
 

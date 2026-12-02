@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod chat;
 mod login;
+mod qr;
+mod settings;
+mod theme;
 
 use std::{
     collections::HashMap,
@@ -18,6 +21,10 @@ pub struct RustGram {
     stage: Stage,
     pending: usize,
     error: Option<String>,
+    focus_login: bool,
+    intro: bool,
+    configure: bool,
+    qr: Option<qr::LoginCode>,
     api_id: String,
     api_hash: Zeroizing<String>,
     phone: Zeroizing<String>,
@@ -36,17 +43,52 @@ pub struct RustGram {
 
 impl RustGram {
     pub fn new(context: &egui::Context) -> Self {
-        context.all_styles_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            style.spacing.button_padding = egui::vec2(12.0, 8.0);
-        });
+        let mut app = Self::empty(context);
+        if let (Some(id), Some(hash)) = (
+            option_env!("RUSTGRAM_API_ID"),
+            option_env!("RUSTGRAM_API_HASH"),
+        ) {
+            app.api_id = id.to_owned();
+            app.api_hash = Zeroizing::new(hash.to_owned());
+        }
+        match crate::settings::load() {
+            Ok(Some(credentials)) => {
+                app.api_id = credentials.api_id.to_string();
+                app.api_hash = credentials.api_hash;
+            }
+            Ok(None) => {}
+            Err(error) => app.error = Some(error.to_string()),
+        }
+        if let (Ok(id), Ok(hash)) = (std::env::var("TG_ID"), std::env::var("TG_HASH")) {
+            app.api_id = id;
+            app.api_hash = Zeroizing::new(hash);
+        }
+        #[cfg(feature = "telegram-test-api")]
+        if app.api_id.is_empty() && app.api_hash.is_empty() {
+            let credentials = Credentials::development();
+            app.api_id = credentials.api_id.to_string();
+            app.api_hash = credentials.api_hash;
+        }
+        if let Ok(credentials) = Credentials::parse(&app.api_id, &app.api_hash) {
+            app.intro = false;
+            app.submit(Command::Connect(credentials));
+        }
+        app
+    }
+
+    fn empty(context: &egui::Context) -> Self {
+        theme::apply(context);
         Self {
             backend: Backend::spawn(context.clone()),
             stage: Stage::Setup,
             pending: 0,
             error: None,
-            api_id: std::env::var("TG_ID").unwrap_or_default(),
-            api_hash: Zeroizing::new(std::env::var("TG_HASH").unwrap_or_default()),
+            focus_login: false,
+            intro: true,
+            configure: false,
+            qr: None,
+            api_id: String::new(),
+            api_hash: Zeroizing::new(String::new()),
             phone: Zeroizing::new(String::new()),
             code: Zeroizing::new(String::new()),
             password: Zeroizing::new(String::new()),
@@ -82,6 +124,11 @@ impl RustGram {
         match event {
             Event::Stage(stage) => {
                 self.stage = stage;
+                self.focus_login = true;
+                self.intro = false;
+                if stage != Stage::Qr {
+                    self.qr = None;
+                }
                 self.error = None;
                 if stage == Stage::Ready {
                     self.read = None;
@@ -90,6 +137,19 @@ impl RustGram {
                     self.password.zeroize();
                     self.reload_history = self.selected.is_some();
                 }
+            }
+            Event::QrCode { url, expires } => match qr::LoginCode::new(&url, expires) {
+                Ok(code) => self.qr = Some(code),
+                Err(_) => self.error = Some("Не удалось сформировать QR-код входа.".into()),
+            },
+            Event::LoginCancelled => {
+                self.stage = Stage::Setup;
+                self.pending = 0;
+                self.qr = None;
+                self.error = None;
+                self.intro = true;
+                self.code.zeroize();
+                self.password.zeroize();
             }
             Event::Done => self.pending = self.pending.saturating_sub(1),
             Event::Error(error) => self.error = Some(error),
@@ -128,6 +188,7 @@ impl RustGram {
             Event::LoggedOut => {
                 self.stage = Stage::Setup;
                 self.pending = 0;
+                self.qr = None;
                 self.dialogs.clear();
                 self.messages.clear();
                 self.selected = None;
@@ -144,6 +205,7 @@ impl RustGram {
             Event::Disconnected => {
                 self.stage = Stage::Setup;
                 self.pending = 0;
+                self.qr = None;
             }
             _ => {}
         }
@@ -178,26 +240,28 @@ impl RustGram {
 impl eframe::App for RustGram {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive(ui.ctx());
-        egui::Panel::top("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("RustGram");
-                if self.pending > 0 {
-                    ui.spinner();
-                    ui.label("Запрос к Telegram…");
-                }
-                if self.stage == Stage::Ready
-                    && ui
-                        .add_enabled(self.pending == 0, egui::Button::new("Выйти из аккаунта"))
-                        .clicked()
-                {
-                    self.error = None;
-                    self.submit(Command::Logout);
+        if self.stage == Stage::Ready {
+            egui::Panel::top("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("RustGram");
+                    if self.pending > 0 {
+                        ui.spinner();
+                        ui.label("Запрос к Telegram…");
+                    }
+                    if self.stage == Stage::Ready
+                        && ui
+                            .add_enabled(self.pending == 0, egui::Button::new("Выйти из аккаунта"))
+                            .clicked()
+                    {
+                        self.error = None;
+                        self.submit(Command::Logout);
+                    }
+                });
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
             });
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-        });
+        }
         if self.stage == Stage::Ready {
             egui::Panel::left("dialog_list")
                 .default_size(280.0)
@@ -208,7 +272,6 @@ impl eframe::App for RustGram {
             egui::CentralPanel::default().show(ui, |ui| self.conversation(ui));
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.set_max_width(520.0);
                 self.login(ui);
             });
         }
@@ -239,7 +302,7 @@ mod tests {
     #[test]
     fn incoming_events_cannot_starve_open_chat_refresh() {
         let context = egui::Context::default();
-        let mut app = RustGram::new(&context);
+        let mut app = RustGram::empty(&context);
         let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
         let (_event_sender, events) = tokio::sync::mpsc::channel(32);
         app.backend = Backend { commands, events };
@@ -263,7 +326,7 @@ mod tests {
     #[test]
     fn status_requests_do_not_disable_input_or_complete_a_send() {
         let context = egui::Context::default();
-        let mut app = RustGram::new(&context);
+        let mut app = RustGram::empty(&context);
         let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
         let (_event_sender, events) = tokio::sync::mpsc::channel(32);
         app.backend = Backend { commands, events };
@@ -286,7 +349,7 @@ mod tests {
     #[test]
     fn failed_send_and_disconnect_preserve_draft_until_confirmation() {
         let context = egui::Context::default();
-        let mut app = RustGram::new(&context);
+        let mut app = RustGram::empty(&context);
         let peer = test_peer(1);
         app.drafts.insert(peer.id, "Не терять текст".into());
         app.read = Some((peer.id, 1));
@@ -306,7 +369,7 @@ mod tests {
     #[test]
     fn stale_history_cannot_replace_selected_chat_and_pages_deduplicate() {
         let context = egui::Context::default();
-        let mut app = RustGram::new(&context);
+        let mut app = RustGram::empty(&context);
         let peer = test_peer(1);
         app.selected = Some(peer);
         app.messages = vec![test_message(2), test_message(3)];
@@ -331,13 +394,41 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_login_clears_qr_and_password_but_preserves_drafts() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        app.drafts.insert(peer.id, "Сохранить".into());
+        app.password = Zeroizing::new("temporary".into());
+        app.pending = 1;
+        app.apply_event(Event::QrCode {
+            url: Zeroizing::new("tg://login?token=test".into()),
+            expires: i32::MAX,
+        });
+        app.apply_event(Event::Stage(Stage::Qr));
+        assert!(app.qr.is_some());
+        app.apply_event(Event::LoginCancelled);
+        assert!(app.qr.is_none() && app.password.is_empty());
+        assert_eq!(app.pending, 0);
+        assert!(app.stage == Stage::Setup);
+        assert_eq!(app.drafts[&peer.id], "Сохранить");
+    }
+
+    #[test]
     fn login_renders_without_network_or_credentials() {
         let context = egui::Context::default();
-        let mut app = RustGram::new(&context);
+        let mut app = RustGram::empty(&context);
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             context.set_theme(theme);
-            for stage in [Stage::Setup, Stage::Phone, Stage::Code, Stage::Password] {
+            for stage in [
+                Stage::Setup,
+                Stage::Phone,
+                Stage::Code,
+                Stage::Password,
+                Stage::Qr,
+            ] {
                 app.stage = stage;
+                app.intro = false;
                 let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| app.login(ui));
                 });

@@ -4,6 +4,7 @@
 mod auth;
 mod backend;
 mod model;
+mod settings;
 mod storage;
 mod ui;
 

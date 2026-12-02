@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use eframe::egui;
@@ -90,8 +95,9 @@ async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
             continue;
         };
         let event = match account(credentials, &mut commands, events).await {
-            Ok(true) => Event::LoggedOut,
-            Ok(false) => break,
+            Ok(AccountEnd::SignedOut) => Event::LoggedOut,
+            Ok(AccountEnd::Cancelled) => Event::LoginCancelled,
+            Ok(AccountEnd::Closed) => break,
             Err(error) => {
                 if events.error(error).await.is_err() {
                     break;
@@ -105,30 +111,42 @@ async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
     }
 }
 
+enum AccountEnd {
+    SignedOut,
+    Cancelled,
+    Closed,
+}
+
 async fn account(
     credentials: Credentials,
     commands: &mut mpsc::Receiver<Command>,
     events: &Emitter,
-) -> Result<bool> {
+) -> Result<AccountEnd> {
     let storage = Storage::open()?;
     let session = Arc::new(SqliteSession::open(&storage.session_path).await?);
     let SenderPool {
         runner,
         handle,
-        updates,
+        mut updates,
     } = SenderPool::with_configuration(
-        session,
+        Arc::clone(&session),
         credentials.api_id,
         ConnectionParams {
             app_version: format!("RustGram {}", env!("CARGO_PKG_VERSION")),
             retry_policy: Box::new(NoRetries),
+            proxy_url: proxy_url(std::env::var("RUSTGRAM_PROXY").ok().as_deref())?,
             ..Default::default()
         },
     );
     let client = Client::new(handle.clone());
-    let task = tokio::spawn(runner.run());
+    let mut task = tokio::spawn(runner.run());
     let result = async {
-        if !auth::authenticate(&client, &credentials.api_hash, commands, events).await? { return Ok(true); }
+        let mut buffered = VecDeque::new();
+        match auth::authenticate(&client, &credentials, &session, &mut updates, &mut buffered, commands, events).await? {
+            auth::Outcome::Authorized => {},
+            auth::Outcome::Cancelled => return Ok(AccountEnd::Cancelled),
+            auth::Outcome::Closed => return Ok(AccountEnd::Closed),
+        }
         drop(credentials);
         events.emit(Event::Stage(Stage::Ready)).await?;
         let mut peers = HashMap::new();
@@ -137,8 +155,17 @@ async fn account(
             Err(error) => events.error(error).await?,
         }
         events.emit(Event::Done).await?;
+        let (forward, receiver) = mpsc::channel(100);
+        tokio::spawn(async move {
+            while let Some(packet) = buffered.pop_front() {
+                if forward.send(packet).await.is_err() { return; }
+            }
+            while let Some(packet) = updates.recv().await {
+                if forward.send(packet).await.is_err() { return; }
+            }
+        });
         let mut stream = request(async {
-            client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(anyhow::Error::from_boxed)
+            client.stream_updates(receiver, UpdatesConfiguration { catch_up: true }).await.map_err(anyhow::Error::from_boxed)
         }).await?;
         let mut newest = None;
         let mut signed_out = false;
@@ -170,13 +197,21 @@ async fn account(
         if !signed_out {
             request(async { stream.sync_update_state().await.map_err(anyhow::Error::from_boxed) }).await?;
         }
-        Ok(signed_out)
+        Ok(if signed_out { AccountEnd::SignedOut } else { AccountEnd::Closed })
     }.await;
     handle.quit();
-    let _ = task.await;
+    // A TCP connect inside grammers can outlive the request timeout.
+    if tokio::time::timeout(Duration::from_secs(2), &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
     drop(client);
     drop(handle);
-    if matches!(result, Ok(true)) {
+    drop(session);
+    if matches!(result, Ok(AccountEnd::SignedOut)) {
         storage.remove_session()?;
     }
     result
@@ -312,5 +347,43 @@ mod tests {
                 .unwrap(),
             42
         );
+    }
+}
+
+// Numeric addresses avoid an additional DNS connection; credentials are deliberately unsupported.
+fn proxy_url(value: Option<&str>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let address = value
+        .strip_prefix("socks5://")
+        .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
+        .filter(|address| address.port() != 0)
+        .context("RUSTGRAM_PROXY: укажите socks5://IP:порт без логина и пароля.")?;
+    Ok(Some(format!("socks5://{address}")))
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_is_explicit_numeric_and_does_not_expose_invalid_input() {
+        assert_eq!(proxy_url(None).unwrap(), None);
+        assert_eq!(
+            proxy_url(Some("socks5://127.0.0.1:1337")).unwrap().unwrap(),
+            "socks5://127.0.0.1:1337"
+        );
+        assert!(proxy_url(Some("socks5://[::1]:1337")).is_ok());
+        for value in [
+            "",
+            "http://127.0.0.1:1",
+            "socks5://example.org:1",
+            "socks5://127.0.0.1:0",
+            "socks5://secret@127.0.0.1:1",
+        ] {
+            let error = proxy_url(Some(value)).unwrap_err().to_string();
+            assert!(!error.contains("secret"));
+        }
     }
 }

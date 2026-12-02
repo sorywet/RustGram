@@ -12,6 +12,7 @@ pub enum Stage {
     Phone,
     Code,
     Password,
+    Qr,
     Ready,
 }
 
@@ -21,6 +22,15 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    #[cfg(feature = "telegram-test-api")]
+    pub fn development() -> Self {
+        // Public test-only values from tdesktop/docs/api_credentials.md; never deploy this feature to end users.
+        Self {
+            api_id: 17349,
+            api_hash: Zeroizing::new("344583e45741c457fe1862106095a5eb".into()),
+        }
+    }
+
     pub fn parse(id: &str, hash: &str) -> Result<Self, &'static str> {
         let api_id = id
             .trim()
@@ -107,6 +117,8 @@ pub enum Command {
     Phone(Zeroizing<String>),
     Code(Zeroizing<String>),
     Password(Zeroizing<String>),
+    QrLogin,
+    UsePhone,
     RefreshDialogs,
     History { peer: PeerRef, before: Option<i32> },
     Read { peer: PeerRef, max_id: i32 },
@@ -117,6 +129,10 @@ pub enum Command {
 
 pub enum Event {
     Stage(Stage),
+    QrCode {
+        url: Zeroizing<String>,
+        expires: i32,
+    },
     Dialogs(Vec<Dialog>),
     History {
         peer: PeerId,
@@ -131,6 +147,7 @@ pub enum Event {
     Done,
     LoggedOut,
     Disconnected,
+    LoginCancelled,
 }
 
 #[cfg(test)]
