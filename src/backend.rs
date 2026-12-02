@@ -258,9 +258,7 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
                 continue;
             }
             let (unread, pinned) = match &dialog.raw {
-                grammers_client::tl::enums::Dialog::Dialog(raw) => {
-                    (raw.unread_count, raw.pinned)
-                }
+                grammers_client::tl::enums::Dialog::Dialog(raw) => (raw.unread_count, raw.pinned),
                 _ => (0, false),
             };
             let (preview, date) = dialog.last_message.as_ref().map_or_else(
@@ -268,7 +266,11 @@ async fn dialogs(client: &Client, peers: &mut HashMap<PeerId, PeerRef>) -> Resul
                 |message| {
                     let message = ChatMessage::from(message);
                     let prefix = if message.outgoing { "Вы: " } else { "" };
-                    let preview = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let preview = message
+                        .text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     (format!("{prefix}{preview}"), message.date)
                 },
             );

@@ -53,8 +53,9 @@ impl TransportProxy {
             ))
         };
         let mut random = Zeroizing::new([0_u8; 32]);
-        getrandom::fill(&mut *random).map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
-        let token = Zeroizing::new(general_purpose::URL_SAFE_NO_PAD.encode(&*random));
+        getrandom::fill(&mut *random)
+            .map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
+        let token = Zeroizing::new(general_purpose::URL_SAFE_NO_PAD.encode(random.as_slice()));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .context("Не удалось запустить локальный адаптер HTTP.")?;
@@ -113,16 +114,24 @@ async fn serve(listener: TcpListener, state: Arc<HttpProxy>) {
 }
 
 async fn relay(mut downstream: TcpStream, state: &HttpProxy) -> Result<()> {
-    let target = timeout(HANDSHAKE_TIMEOUT, socks_target(&mut downstream, &state.token)).await??;
+    let target = timeout(
+        HANDSHAKE_TIMEOUT,
+        socks_target(&mut downstream, &state.token),
+    )
+    .await??;
     let upstream = timeout(HANDSHAKE_TIMEOUT, connect_http(state, target)).await;
     let mut upstream = match upstream {
         Ok(Ok(stream)) => stream,
         _ => {
-            downstream.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+            downstream
+                .write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await?;
             bail!("HTTP-прокси не открыл туннель.");
         }
     };
-    downstream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+    downstream
+        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await?;
     tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await?;
     Ok(())
 }
@@ -237,7 +246,10 @@ mod tests {
             let header = std::str::from_utf8(&header).unwrap();
             assert!(header.starts_with("CONNECT 192.0.2.1:443 HTTP/1.1\r\n"));
             assert!(header.contains("Proxy-Authorization: Basic dTpw\r\n"));
-            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\nhello").await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\nhello")
+                .await
+                .unwrap();
             let mut data = [0; 4];
             socket.read_exact(&mut data).await.unwrap();
             assert_eq!(&data, b"ping");
@@ -259,10 +271,16 @@ mod tests {
         let mut reply = [0; 2];
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(reply, [5, 2]);
-        client.write_all(b"\x01\x08rustgram\x05token").await.unwrap();
+        client
+            .write_all(b"\x01\x08rustgram\x05token")
+            .await
+            .unwrap();
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(reply, [1, 0]);
-        client.write_all(&[5, 1, 0, 1, 192, 0, 2, 1, 1, 187]).await.unwrap();
+        client
+            .write_all(&[5, 1, 0, 1, 192, 0, 2, 1, 1, 187])
+            .await
+            .unwrap();
         let mut result = [0; 10];
         client.read_exact(&mut result).await.unwrap();
         assert_eq!(result[1], 0);
@@ -274,7 +292,10 @@ mod tests {
         client.read_exact(&mut pong).await.unwrap();
         assert_eq!(&pong, b"pong");
         drop(client);
-        timeout(Duration::from_secs(2), bridge).await.unwrap().unwrap();
+        timeout(Duration::from_secs(2), bridge)
+            .await
+            .unwrap()
+            .unwrap();
         server.await.unwrap();
     }
 
@@ -285,7 +306,10 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             read_header(&mut socket).await;
-            socket.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                .await
+                .unwrap();
         });
         let state = HttpProxy {
             address: address.to_string(),

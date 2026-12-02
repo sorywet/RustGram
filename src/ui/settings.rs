@@ -116,7 +116,9 @@ impl RustGram {
                     });
                     ui.weak("Имя сервера требует DNS. MTProxy пока не поддерживается.");
                     if config.kind == crate::settings::ProxyKind::Http {
-                        ui.weak("HTTP CONNECT без TLS: данные авторизации прокси передаются открыто.");
+                        ui.weak(
+                            "HTTP CONNECT без TLS: данные авторизации прокси передаются открыто.",
+                        );
                     }
                     if ui.button("Сохранить и переподключиться").clicked()
                     {

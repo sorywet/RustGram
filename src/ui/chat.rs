@@ -233,9 +233,8 @@ impl RustGram {
                     if response.changed() {
                         self.search_results = None;
                     }
-                    let ready = self.pending == 0
-                        && !query.trim().is_empty()
-                        && query.trim().len() <= 1024;
+                    let ready =
+                        self.pending == 0 && !query.trim().is_empty() && query.trim().len() <= 1024;
                     if ui.add_enabled(ready, egui::Button::new("Найти")).clicked()
                         || ready
                             && response.lost_focus()
@@ -439,7 +438,11 @@ fn dialog_row(ui: &mut egui::Ui, dialog: &Dialog, active: bool) -> egui::Respons
         );
     }
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), &dialog.title)
+        egui::WidgetInfo::labeled(
+            egui::accesskit::Role::Button,
+            ui.is_enabled(),
+            &dialog.title,
+        )
     });
     response
 }
