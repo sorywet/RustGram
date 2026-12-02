@@ -8,11 +8,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
+use tokio_rustls::{TlsConnector, rustls::{self, ClientConfig, RootCertStore, pki_types::ServerName}};
 use zeroize::Zeroizing;
 
 use crate::settings::{ProxyConfig, ProxyKind};
@@ -44,6 +45,15 @@ impl TransportProxy {
         }
         config.endpoint()?;
         let address = config.address()?;
+        let tls = if config.kind == ProxyKind::Https {
+            let host = config.host.trim().trim_start_matches('[').trim_end_matches(']');
+            let name = ServerName::try_from(host.to_owned())
+                .map_err(|_| anyhow::anyhow!("Неверное имя TLS-сервера прокси."))?;
+            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Some((name, tls_connector(roots)?))
+        } else {
+            None
+        };
         let authorization = if config.username.is_empty() {
             None
         } else {
@@ -65,6 +75,7 @@ impl TransportProxy {
             address,
             authorization,
             token,
+            tls,
         });
         let task = tokio::spawn(serve(listener, state));
         Ok(Self {
@@ -95,7 +106,19 @@ struct HttpProxy {
     address: String,
     authorization: Option<Zeroizing<String>>,
     token: Zeroizing<String>,
+    tls: Option<(ServerName<'static>, TlsConnector)>,
 }
+
+fn tls_connector(roots: RootCertStore) -> Result<TlsConnector> {
+    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+trait Tunnel: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Tunnel for T {}
 
 async fn serve(listener: TcpListener, state: Arc<HttpProxy>) {
     let mut connections = JoinSet::new();
@@ -189,9 +212,15 @@ async fn socks_target(socket: &mut TcpStream, token: &str) -> Result<SocketAddr>
     Ok(SocketAddr::new(ip, port))
 }
 
-async fn connect_http(state: &HttpProxy, target: SocketAddr) -> Result<TcpStream> {
-    // Only the configured proxy is contacted; there is no direct DC fallback.
-    let mut socket = TcpStream::connect(&state.address).await?;
+async fn connect_http(state: &HttpProxy, target: SocketAddr) -> Result<Box<dyn Tunnel>> {
+    // Only the configured proxy is contacted; TLS failures never downgrade.
+    let socket = TcpStream::connect(&state.address).await?;
+    let mut socket: Box<dyn Tunnel> = match &state.tls {
+        Some((name, connector)) => Box::new(
+            connector.connect(name.clone(), socket).await.context("TLS-сертификат HTTPS-прокси не подтверждён или соединение прервано.")?,
+        ),
+        None => Box::new(socket),
+    };
     let mut header = Zeroizing::new(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"));
     if let Some(auth) = &state.authorization {
         header.push_str("Proxy-Authorization: Basic ");
@@ -228,7 +257,7 @@ async fn connect_http(state: &HttpProxy, target: SocketAddr) -> Result<TcpStream
 mod tests {
     use super::*;
 
-    async fn read_header(socket: &mut TcpStream) -> Vec<u8> {
+    async fn read_header(socket: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {
             bytes.push(socket.read_u8().await.unwrap());
@@ -259,6 +288,7 @@ mod tests {
             address: address.to_string(),
             authorization: Some(Zeroizing::new("dTpw".into())),
             token: Zeroizing::new("token".into()),
+            tls: None,
         };
         let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = local.local_addr().unwrap();
@@ -299,6 +329,62 @@ mod tests {
         server.await.unwrap();
     }
 
+    // Public test fixtures, not used or trusted by the production client.
+    const TEST_CA: &str = "MIIBVTCB/aADAgECAgEBMAoGCCqGSM49BAMCMCAxHjAcBgNVBAMMFVJ1c3RHcmFtIHRlc3Qtb25seSBDQTAgFw0yMDAxMDEwMDAwMDBaGA8yMDk5MDEwMTAwMDAwMFowIDEeMBwGA1UEAwwVUnVzdEdyYW0gdGVzdC1vbmx5IENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdRzKiWzbdtvH7sX05Xs+Dg9FpvqFbOpUfizbQzckbm6zzEpDupXbgeLwXonq0EvLiPIEVwczWcDDhfv/sanrH6MmMCQwEgYDVR0TAQH/BAgwBgEB/wIBADAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDRwAwRAIgRNrNELbLP2XNnjiOvtrSWYA3dWncHlIwC6hR3qYN50YCICuPPcPJHRfNOTktvggDvomy/kpdaLlNUNhv+oiXUqkB";
+    const TEST_CERT: &str = "MIIBcDCCARagAwIBAgIBAjAKBggqhkjOPQQDAjAgMR4wHAYDVQQDDBVSdXN0R3JhbSB0ZXN0LW9ubHkgQ0EwIBcNMjAwMTAxMDAwMDAwWhgPMjA5OTAxMDEwMDAwMDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJsCTuaoNsN3/O03NK2AyA/CIB7Eg2Ax1MJinmPwEV4w8+RZyAI3jGklEbTQRgqaBvV94eUL/OqI6wVqAopSDxOjSzBJMAwGA1UdEwEB/wQCMAAwFAYDVR0RBA0wC4IJbG9jYWxob3N0MBMGA1UdJQQMMAoGCCsGAQUFBwMBMA4GA1UdDwEB/wQEAwIHgDAKBggqhkjOPQQDAgNIADBFAiAEVNQi/12/yDReoVtJhqtHf4CEXMLxOl457nWIkgHsWQIhAPgjYEy2wVk1o3qoHNlOmCqppGxN4H7gNezBzcrBDk1I";
+    const TEST_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgcp+KS1iGacb339UYnt+p1k6sPJIxRb3rOieNRMM17h2hRANCAASbAk7mqDbDd/ztNzStgMgPwiAexINgMdTCYp5j8BFeMPPkWcgCN4xpJRG00EYKmgb1feHlC/zqiOsFagKKUg8T";
+
+    #[tokio::test]
+    async fn https_connect_validates_certificate_and_never_downgrades() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        let decode = |value: &str| general_purpose::STANDARD.decode(value).unwrap();
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(decode(TEST_CERT))],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(decode(TEST_KEY))),
+            ).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for accepted in [true, false, false] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let result = timeout(Duration::from_secs(5), acceptor.accept(socket)).await.unwrap();
+                if accepted {
+                    let mut socket = result.unwrap();
+                    let header = read_header(&mut socket).await;
+                    assert!(header.starts_with(b"CONNECT 192.0.2.1:443 HTTP/1.1\r\n"));
+                    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\nhello").await.unwrap();
+                    socket.shutdown().await.unwrap();
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        });
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(decode(TEST_CA))).unwrap();
+        let connector = tls_connector(roots).unwrap();
+        let mut state = HttpProxy {
+            address: address.to_string(),
+            authorization: Some(Zeroizing::new("dTpw".into())),
+            token: Zeroizing::new("token".into()),
+            tls: Some((ServerName::try_from("localhost").unwrap(), connector.clone())),
+        };
+        let target = "192.0.2.1:443".parse().unwrap();
+        let mut tunnel = timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().unwrap();
+        let mut hello = [0; 5];
+        tunnel.read_exact(&mut hello).await.unwrap();
+        assert_eq!(&hello, b"hello");
+        drop(tunnel);
+        state.tls = Some((ServerName::try_from("wrong.example").unwrap(), connector));
+        assert!(timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().is_err());
+        state.tls = Some((ServerName::try_from("localhost").unwrap(), tls_connector(RootCertStore::empty()).unwrap()));
+        assert!(timeout(Duration::from_secs(5), connect_http(&state, target)).await.unwrap().is_err());
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn denied_http_tunnel_is_an_error() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -315,6 +401,7 @@ mod tests {
             address: address.to_string(),
             authorization: None,
             token: Zeroizing::new("token".into()),
+            tls: None,
         };
         let target = "192.0.2.1:443".parse().unwrap();
         assert!(connect_http(&state, target).await.is_err());

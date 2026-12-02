@@ -218,6 +218,11 @@ impl RustGram {
                                 crate::settings::ProxyKind::Http,
                                 "HTTP",
                             );
+                            ui.selectable_value(
+                                &mut config.kind,
+                                crate::settings::ProxyKind::Https,
+                                "HTTPS",
+                            );
                         });
                         let label = ui.label("Сервер");
                         ui.text_edit_singleline(&mut config.host)

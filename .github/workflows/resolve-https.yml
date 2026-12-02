@@ -1,0 +1,24 @@
+name: Resolve HTTPS proxy dependencies
+on:
+  push:
+    branches: [work/https-proxy]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Resolve lockfile
+        run: |
+          cargo +stable metadata --format-version 1 > /dev/null
+          echo BEGIN_LOCK_DIFF
+          git diff -- Cargo.lock
+          echo END_LOCK_DIFF
+      - name: Format source
+        run: |
+          cargo +stable fmt --all
+          echo BEGIN_FORMAT_DIFF
+          git diff -- src
+          echo END_FORMAT_DIFF
