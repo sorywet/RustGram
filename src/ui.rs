@@ -6,7 +6,7 @@ mod settings;
 mod theme;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 
@@ -37,7 +37,7 @@ struct FolderEditor {
 
 struct ForwardDraft {
     source: PeerRef,
-    id: i32,
+    ids: Vec<i32>,
     query: String,
     destination: Option<PeerRef>,
 }
@@ -107,6 +107,8 @@ pub struct RustGram {
     edits: HashMap<PeerId, EditDraft>,
     delete_confirmation: Option<(PeerId, i32)>,
     forward_draft: Option<ForwardDraft>,
+    selecting: bool,
+    selected_messages: BTreeSet<i32>,
     dirty: bool,
     dialogs_dirty: bool,
     reload_history: bool,
@@ -207,6 +209,8 @@ impl RustGram {
             edits: HashMap::new(),
             delete_confirmation: None,
             forward_draft: None,
+            selecting: false,
+            selected_messages: BTreeSet::new(),
             dirty: false,
             dialogs_dirty: false,
             reload_history: false,
@@ -216,6 +220,11 @@ impl RustGram {
             read_retry_after: None,
             last_typing: None,
         }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selecting = false;
+        self.selected_messages.clear();
     }
 
     fn schedule_reconnect(&mut self) {
@@ -466,6 +475,7 @@ impl RustGram {
                     self.scroll_target = None;
                 }
                 self.messages = messages;
+                self.selected_messages.retain(|id| self.messages.iter().any(|message| message.id == *id && message.can_forward));
             }
             Event::HistoryWindow {
                 peer,
@@ -500,6 +510,7 @@ impl RustGram {
                 }
                 self.historical = true;
                 self.newer_available = newer;
+                self.selected_messages.retain(|id| self.messages.iter().any(|message| message.id == *id && message.can_forward));
             }
             Event::GlobalResults { query, hits }
                 if self.global_search && self.dialog_search.trim() == query =>
@@ -554,21 +565,27 @@ impl RustGram {
                     self.edits.remove(&peer);
                 }
             }
-            Event::Forwarded { peer, id } => {
-                if self
-                    .forward_draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.source.id == peer && draft.id == id)
-                {
+            Event::Forwarded { peer, ids, confirmed } => {
+                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.ids == ids) {
                     self.forward_draft = None;
                 }
-                self.notice = Some("Сообщение переслано.".into());
+                if self.selected.is_some_and(|selected| selected.id == peer) {
+                    self.clear_selection();
+                }
+                self.notice = Some(if confirmed == ids.len() {
+                    format!("Переслано сообщений: {confirmed}.")
+                } else {
+                    format!("Telegram вернул {confirmed} из {} сообщений. Проверьте чат назначения перед повтором.", ids.len())
+                });
             }
             Event::Deleted { peer, id } => {
+                if self.selected.is_some_and(|selected| selected.id == peer) {
+                    self.selected_messages.remove(&id);
+                }
                 if self
                     .forward_draft
                     .as_ref()
-                    .is_some_and(|draft| draft.source.id == peer && draft.id == id)
+                    .is_some_and(|draft| draft.source.id == peer && draft.ids.contains(&id))
                 {
                     self.forward_draft = None;
                 }
@@ -605,6 +622,9 @@ impl RustGram {
                     if let Some(existing) =
                         self.messages.iter_mut().find(|item| item.id == message.id)
                     {
+                        if !message.can_forward {
+                            self.selected_messages.remove(&message.id);
+                        }
                         *existing = message;
                     } else if !edited && !self.historical {
                         // Reload latest history instead of assuming this event fills every gap.
@@ -623,7 +643,7 @@ impl RustGram {
                 if self
                     .forward_draft
                     .as_ref()
-                    .is_some_and(|draft| matches_peer(draft.source.id) && ids.contains(&draft.id))
+                    .is_some_and(|draft| matches_peer(draft.source.id) && draft.ids.iter().any(|id| ids.contains(id)))
                 {
                     self.forward_draft = None;
                 }
@@ -644,6 +664,7 @@ impl RustGram {
                     .is_some_and(|selected| matches_peer(selected.id))
                 {
                     self.messages.retain(|message| !ids.contains(&message.id));
+                    self.selected_messages.retain(|id| !ids.contains(id));
                     self.search_results = None;
                     self.dirty |= !self.historical;
                 }
@@ -692,6 +713,7 @@ impl RustGram {
                 self.reconnect_attempt = 0;
                 self.reconnect_at = None;
                 self.forward_draft = None;
+                self.clear_selection();
                 self.read = None;
                 self.read_in_flight = None;
                 self.read_retry_after = None;
@@ -737,6 +759,8 @@ impl RustGram {
                 self.password.zeroize();
             }
             Event::Reconnect => {
+                self.clear_selection();
+                self.forward_draft = None;
                 self.message_search = None;
                 self.search_results = None;
                 self.stage = Stage::Setup;
@@ -755,6 +779,8 @@ impl RustGram {
                 }
             }
             Event::Disconnected => {
+                self.clear_selection();
+                self.forward_draft = None;
                 self.read_in_flight = None;
                 self.read_retry_after = None;
                 self.previews.clear();
@@ -1238,19 +1264,26 @@ mod tests {
         app.drafts.insert(destination.id, "Другой черновик".into());
         app.forward_draft = Some(ForwardDraft {
             source,
-            id: 8,
+            ids: vec![8, 9],
             query: String::new(),
             destination: Some(destination),
         });
         app.apply_event(Event::Forwarded {
             peer: destination.id,
-            id: 8,
+            ids: vec![8, 9],
+            confirmed: 2,
         });
         assert!(app.forward_draft.is_some());
+        app.selected = Some(source);
+        app.selecting = true;
+        app.selected_messages.extend([8, 9]);
         app.apply_event(Event::Forwarded {
             peer: source.id,
-            id: 8,
+            ids: vec![8, 9],
+            confirmed: 1,
         });
+        assert!(!app.selecting && app.selected_messages.is_empty());
+        assert!(app.notice.as_ref().unwrap().contains("1 из 2"));
         assert!(app.forward_draft.is_none());
         assert_eq!(app.drafts[&source.id], "Черновик");
         assert_eq!(app.drafts[&destination.id], "Другой черновик");

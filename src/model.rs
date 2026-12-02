@@ -6,6 +6,7 @@ use grammers_session::types::{PeerId, PeerRef};
 use zeroize::Zeroizing;
 
 pub const PAGE_SIZE: usize = 100;
+pub const MAX_SELECTION: usize = 100;
 pub const UPLOAD_LIMIT: usize = 2000 * 1024 * 1024;
 pub const DOWNLOAD_LIMIT: usize = 4000 * 1024 * 1024;
 
@@ -473,7 +474,7 @@ pub enum Command {
     },
     Forward {
         peer: PeerRef,
-        id: i32,
+        ids: Vec<i32>,
         destination: PeerRef,
     },
     React {
@@ -580,7 +581,8 @@ pub enum Event {
     },
     Forwarded {
         peer: PeerId,
-        id: i32,
+        ids: Vec<i32>,
+        confirmed: usize,
     },
     MessageUpdated {
         peer: PeerId,

@@ -173,6 +173,7 @@ impl RustGram {
             && self.selected.is_none_or(|current| current.id != peer.id)
         {
             self.selected = Some(peer);
+            self.clear_selection();
             self.browse = None;
             self.resume_anchor = None;
             self.external_title = None;
@@ -435,12 +436,13 @@ impl RustGram {
         };
         let mut open = true;
         let mut send = false;
-        egui::Window::new("Переслать сообщение")
+        egui::Window::new("Переслать сообщения")
             .open(&mut open)
             .collapsible(false)
             .default_width(340.0)
             .show(context, |ui| {
                 ui.add_enabled_ui(self.pending == 0, |ui| {
+                    ui.label(format!("Сообщений: {}", draft.ids.len()));
                     ui.add(egui::TextEdit::singleline(&mut draft.query).hint_text("Поиск чата"));
                     let query = draft.query.trim().to_lowercase();
                     egui::ScrollArea::vertical()
@@ -480,7 +482,7 @@ impl RustGram {
             self.error = None;
             self.submit(Command::Forward {
                 peer: draft.source,
-                id: draft.id,
+                ids: draft.ids.clone(),
                 destination,
             });
         }
@@ -520,6 +522,7 @@ impl RustGram {
                 direction: HistoryDirection::Around(id),
             }) {
                 self.selected = Some(peer);
+                self.clear_selection();
                 self.browse = None;
                 self.resume_anchor = None;
                 self.external_title = Some(title);
@@ -659,6 +662,13 @@ impl RustGram {
         egui::Panel::top("conversation_title").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(title);
+                if ui.add_enabled(self.pending == 0, egui::Button::new(if self.selecting { "Снять выделение" } else { "Выбрать" })).clicked() {
+                    if self.selecting {
+                        self.clear_selection();
+                    } else {
+                        self.selecting = true;
+                    }
+                }
                 ui.menu_button("Медиа и закрепления", |ui| {
                     for kind in BrowseKind::ALL {
                         if ui
@@ -734,6 +744,22 @@ impl RustGram {
             self.search_view(ui, peer);
             return;
         }
+        if self.selecting {
+            ui.horizontal(|ui| {
+                ui.label(format!("Выбрано: {} / {MAX_SELECTION}", self.selected_messages.len()));
+                if ui.add_enabled(self.pending == 0 && !self.selected_messages.is_empty(), egui::Button::new("Переслать выбранные")).clicked() {
+                    self.forward_draft = Some(ForwardDraft {
+                        source: peer,
+                        ids: self.selected_messages.iter().copied().collect(),
+                        query: String::new(),
+                        destination: None,
+                    });
+                }
+                if ui.button("Отмена").clicked() {
+                    self.clear_selection();
+                }
+            });
+        }
         let writable = self
             .dialogs
             .iter()
@@ -805,6 +831,16 @@ impl RustGram {
                         });
                         unread_shown = true;
                     }
+                    if self.selecting && message.can_forward {
+                        let mut checked = self.selected_messages.contains(&message.id);
+                        if ui.add_enabled(self.pending == 0 && (checked || self.selected_messages.len() < MAX_SELECTION), egui::Checkbox::new(&mut checked, "Выбрать сообщение")).changed() {
+                            if checked {
+                                self.selected_messages.insert(message.id);
+                            } else {
+                                self.selected_messages.remove(&message.id);
+                            }
+                        }
+                    }
                     let quote = message
                         .reply_to
                         .and_then(|id| self.messages.iter().find(|candidate| candidate.id == id))
@@ -813,7 +849,7 @@ impl RustGram {
                         message_bubble(
                             ui,
                             message,
-                            self.pending == 0 && !self.edits.contains_key(&peer.id),
+                            self.pending == 0 && !self.selecting && !self.edits.contains_key(&peer.id),
                             self.previews.get(&(peer.id, message.id)),
                             quote,
                         )
@@ -876,10 +912,16 @@ impl RustGram {
                 MessageAction::Delete => {
                     self.delete_confirmation = Some((peer.id, id));
                 }
+                MessageAction::Select => {
+                    self.selecting = true;
+                    if self.selected_messages.len() < MAX_SELECTION {
+                        self.selected_messages.insert(id);
+                    }
+                }
                 MessageAction::Forward => {
                     self.forward_draft = Some(ForwardDraft {
                         source: peer,
-                        id,
+                        ids: vec![id],
                         query: String::new(),
                         destination: None,
                     });
@@ -1115,6 +1157,7 @@ enum MessageAction {
     Download,
     Preview,
     Forward,
+    Select,
     React(Option<&'static str>),
     Pin(bool),
 }
@@ -1207,6 +1250,14 @@ fn message_bubble(
                             .clicked()
                         {
                             action = Some(MessageAction::Reply);
+                            ui.close();
+                        }
+                        if message.can_forward
+                            && ui
+                                .add_enabled(actions_enabled, egui::Button::new("Выбрать"))
+                                .clicked()
+                        {
+                            action = Some(MessageAction::Select);
                             ui.close();
                         }
                         if message.can_forward
