@@ -274,7 +274,11 @@ impl RustGram {
             }
             Event::Error(error) => self.error = Some(error),
             Event::FolderSaved { id } => {
-                if self.folder_editor.as_ref().is_some_and(|editor| editor.edit.id == id) {
+                if self
+                    .folder_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.edit.id == id)
+                {
                     self.folder_editor = None;
                 }
                 self.notice = Some("Папка сохранена.".into());

@@ -70,8 +70,13 @@ impl RustGram {
             });
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.pending == 0, egui::Button::new("+ Папка")).clicked() {
-                if let Some(id) = (2..=1000).find(|id| !self.folders.iter().any(|folder| folder.id == *id)) {
+            if ui
+                .add_enabled(self.pending == 0, egui::Button::new("+ Папка"))
+                .clicked()
+            {
+                if let Some(id) =
+                    (2..=1000).find(|id| !self.folders.iter().any(|folder| folder.id == *id))
+                {
                     self.folder_editor = Some(FolderEditor {
                         edit: FolderEdit {
                             id,
@@ -84,9 +89,13 @@ impl RustGram {
                     });
                 }
             }
-            if let Some(folder) = self.folder_id.and_then(|id| self.folders.iter().find(|folder| folder.id == id))
+            if let Some(folder) = self
+                .folder_id
+                .and_then(|id| self.folders.iter().find(|folder| folder.id == id))
                 && let Some(rules) = folder.rules
-                && ui.add_enabled(self.pending == 0, egui::Button::new("Изменить папку")).clicked()
+                && ui
+                    .add_enabled(self.pending == 0, egui::Button::new("Изменить папку"))
+                    .clicked()
             {
                 self.folder_editor = Some(FolderEditor {
                     edit: FolderEdit {
@@ -192,54 +201,70 @@ impl RustGram {
         let creating = editor.edit.expected.is_none();
         let mut open = true;
         let mut save = false;
-        egui::Window::new(if creating { "Создать папку" } else { "Изменить папку" })
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(360.0)
-            .show(context, |ui| {
-                ui.add_enabled_ui(self.pending == 0, |ui| {
-                    let label = ui.label("Название");
-                    ui.text_edit_singleline(&mut editor.edit.title).labelled_by(label.id);
-                    ui.separator();
-                    ui.strong("Включённые категории");
-                    let rules = &mut editor.edit.rules;
-                    ui.checkbox(&mut rules.contacts, "Контакты");
-                    ui.checkbox(&mut rules.non_contacts, "Не контакты");
-                    ui.checkbox(&mut rules.groups, "Группы");
-                    ui.checkbox(&mut rules.broadcasts, "Каналы");
-                    ui.checkbox(&mut rules.bots, "Боты");
-                    ui.strong("Исключить");
-                    ui.checkbox(&mut rules.exclude_muted, "Без звука");
-                    ui.checkbox(&mut rules.exclude_read, "Прочитанные");
-                    ui.checkbox(&mut rules.exclude_archived, "Архивные");
-                    if creating {
-                        ui.strong("Отдельные чаты");
-                        ui.add(egui::TextEdit::singleline(&mut editor.query).hint_text("Найти чат"));
-                        let query = editor.query.trim().to_lowercase();
-                        egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+        egui::Window::new(if creating {
+            "Создать папку"
+        } else {
+            "Изменить папку"
+        })
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(360.0)
+        .show(context, |ui| {
+            ui.add_enabled_ui(self.pending == 0, |ui| {
+                let label = ui.label("Название");
+                ui.text_edit_singleline(&mut editor.edit.title)
+                    .labelled_by(label.id);
+                ui.separator();
+                ui.strong("Включённые категории");
+                let rules = &mut editor.edit.rules;
+                ui.checkbox(&mut rules.contacts, "Контакты");
+                ui.checkbox(&mut rules.non_contacts, "Не контакты");
+                ui.checkbox(&mut rules.groups, "Группы");
+                ui.checkbox(&mut rules.broadcasts, "Каналы");
+                ui.checkbox(&mut rules.bots, "Боты");
+                ui.strong("Исключить");
+                ui.checkbox(&mut rules.exclude_muted, "Без звука");
+                ui.checkbox(&mut rules.exclude_read, "Прочитанные");
+                ui.checkbox(&mut rules.exclude_archived, "Архивные");
+                if creating {
+                    ui.strong("Отдельные чаты");
+                    ui.add(egui::TextEdit::singleline(&mut editor.query).hint_text("Найти чат"));
+                    let query = editor.query.trim().to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .max_height(190.0)
+                        .show(ui, |ui| {
                             for dialog in &self.dialogs {
                                 if !dialog.title.to_lowercase().contains(query.as_str()) {
                                     continue;
                                 }
-                                let mut included = editor.edit.included.iter().any(|peer| peer.id == dialog.peer.id);
+                                let mut included = editor
+                                    .edit
+                                    .included
+                                    .iter()
+                                    .any(|peer| peer.id == dialog.peer.id);
                                 if ui.checkbox(&mut included, &dialog.title).changed() {
                                     if included && editor.edit.included.len() < 100 {
                                         editor.edit.included.push(dialog.peer);
                                     } else if !included {
-                                        editor.edit.included.retain(|peer| peer.id != dialog.peer.id);
+                                        editor
+                                            .edit
+                                            .included
+                                            .retain(|peer| peer.id != dialog.peer.id);
                                     }
                                 }
                             }
                         });
-                        ui.label(format!("Выбрано: {} из 100", editor.edit.included.len()));
-                    } else {
-                        ui.weak("Существующие явные списки чатов и закрепления сохраняются.");
-                    }
-                    let valid = validate_folder_title(editor.edit.title.trim()).is_ok()
-                        && (!creating || rules.has_categories() || !editor.edit.included.is_empty());
-                    save = ui.add_enabled(valid, egui::Button::new("Сохранить")).clicked();
-                });
+                    ui.label(format!("Выбрано: {} из 100", editor.edit.included.len()));
+                } else {
+                    ui.weak("Существующие явные списки чатов и закрепления сохраняются.");
+                }
+                let valid = validate_folder_title(editor.edit.title.trim()).is_ok()
+                    && (!creating || rules.has_categories() || !editor.edit.included.is_empty());
+                save = ui
+                    .add_enabled(valid, egui::Button::new("Сохранить"))
+                    .clicked();
             });
+        });
         if save {
             editor.edit.title = editor.edit.title.trim().to_owned();
             self.error = None;

@@ -173,7 +173,8 @@ pub struct FolderEdit {
 }
 
 pub fn validate_folder_title(title: &str) -> Result<(), &'static str> {
-    if title.trim().is_empty() || title.encode_utf16().count() > 12
+    if title.trim().is_empty()
+        || title.encode_utf16().count() > 12
         || title.chars().any(char::is_control)
     {
         Err("Название папки: от 1 до 12 единиц UTF-16 без управляющих символов.")
@@ -457,7 +458,9 @@ pub enum Event {
     },
     Dialogs(Vec<Dialog>),
     Folders(Vec<ChatFolder>),
-    FolderSaved { id: i32 },
+    FolderSaved {
+        id: i32,
+    },
     DialogManaged {
         peer: PeerId,
         action: DialogAction,

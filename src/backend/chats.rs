@@ -4,7 +4,10 @@ use grammers_client::{Client, tl};
 use grammers_session::types::PeerRef;
 
 use super::request;
-use crate::model::{ChatFolder, Dialog, DialogAction, DialogCategory, FolderEdit, FolderRules, validate_folder_title};
+use crate::model::{
+    ChatFolder, Dialog, DialogAction, DialogCategory, FolderEdit, FolderRules,
+    validate_folder_title,
+};
 
 pub(super) fn affects_dialogs(update: &tl::enums::Update) -> bool {
     use tl::enums::Update::*;
@@ -133,7 +136,13 @@ pub(super) async fn folders(client: &Client, dialogs: &[Dialog]) -> Result<Vec<C
                     .filter(|dialog| matches_filter(&filter, dialog))
                     .collect();
                 let rules = FolderRules::from_filter(&filter);
-                (filter.id, filter.title, members, filter.pinned_peers, Some(rules))
+                (
+                    filter.id,
+                    filter.title,
+                    members,
+                    filter.pinned_peers,
+                    Some(rules),
+                )
             }
             tl::enums::DialogFilter::Chatlist(filter) => {
                 let members: Vec<_> = dialogs
@@ -164,12 +173,12 @@ pub(super) async fn folders(client: &Client, dialogs: &[Dialog]) -> Result<Vec<C
     Ok(folders)
 }
 
-
 fn plain_title(title: &str) -> tl::enums::TextWithEntities {
     tl::types::TextWithEntities {
         text: title.to_owned(),
         entities: Vec::new(),
-    }.into()
+    }
+    .into()
 }
 
 fn prepare_filter(
@@ -206,8 +215,11 @@ fn prepare_filter(
         },
         (Some((expected_title, expected_rules)), Some(tl::enums::DialogFilter::Filter(filter))) => {
             let tl::enums::TextWithEntities::Entities(title) = &filter.title;
-            if title.text != *expected_title || FolderRules::from_filter(&filter) != *expected_rules {
-                bail!("Папка изменилась на другом устройстве. Обновите список и откройте редактор снова.");
+            if title.text != *expected_title || FolderRules::from_filter(&filter) != *expected_rules
+            {
+                bail!(
+                    "Папка изменилась на другом устройстве. Обновите список и откройте редактор снова."
+                );
             }
             filter
         }
@@ -218,7 +230,10 @@ fn prepare_filter(
         filter.title = plain_title(&edit.title);
     }
     edit.rules.apply(&mut filter);
-    if !edit.rules.has_categories() && filter.include_peers.is_empty() && filter.pinned_peers.is_empty() {
+    if !edit.rules.has_categories()
+        && filter.include_peers.is_empty()
+        && filter.pinned_peers.is_empty()
+    {
         bail!("Выберите хотя бы одну категорию или чат.");
     }
     Ok(filter)
@@ -231,7 +246,9 @@ pub(super) async fn save_folder(client: &Client, edit: &FolderEdit) -> Result<()
     let accepted = request(client.invoke(&tl::functions::messages::UpdateDialogFilter {
         id: edit.id,
         filter: Some(filter.into()),
-    })).await.context("Не удалось подтвердить сохранение папки. Обновите список перед повтором.")?;
+    }))
+    .await
+    .context("Не удалось подтвердить сохранение папки. Обновите список перед повтором.")?;
     if !accepted {
         bail!("Telegram не подтвердил сохранение папки.");
     }
@@ -241,13 +258,13 @@ pub(super) async fn save_folder(client: &Client, edit: &FolderEdit) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grammers_session::types::{PeerAuth, PeerId};
+    use grammers_session::types::PeerId;
 
     #[test]
     fn editing_preserves_explicit_peers_and_detects_conflicts() {
         let peer = PeerRef {
-            id: PeerId::user(5),
-            auth: PeerAuth::default(),
+            id: PeerId::user(5).unwrap(),
+            auth: Default::default(),
         };
         let mut edit = FolderEdit {
             id: 2,

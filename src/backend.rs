@@ -189,7 +189,7 @@ async fn account(
         let mut stream = request(async {
             client.stream_updates(receiver, UpdatesConfiguration { catch_up: true }).await.map_err(anyhow::Error::from_boxed)
         }).await?;
-        let mut newest = None;
+        let mut newest: Option<Message> = None;
         let mut signed_out = false;
         let mut reconnect = false;
         loop {
@@ -457,7 +457,9 @@ async fn execute(
 ) -> Result<()> {
     if let Command::SaveFolder(mut edit) = command {
         for included in &mut edit.included {
-            *included = *peers.get(&included.id).context("Один из чатов папки недоступен.")?;
+            *included = *peers
+                .get(&included.id)
+                .context("Один из чатов папки недоступен.")?;
         }
         chats::save_folder(client, &edit).await?;
         events.emit(Event::FolderSaved { id: edit.id }).await?;

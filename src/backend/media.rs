@@ -225,7 +225,7 @@ mod tests {
             .write_to(&mut encoded, image::ImageFormat::Jpeg)
             .unwrap();
         assert_eq!(
-            decode_preview(encoded.get_ref()).unwrap().size(),
+            decode_preview(encoded.get_ref()).unwrap().resolution(),
             [640, 320]
         );
         assert!(decode_preview(b"invalid jpeg").is_err());
