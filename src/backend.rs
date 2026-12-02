@@ -813,7 +813,11 @@ async fn execute(
                 None => events.emit(Event::DownloadCancelled).await?,
             }
         }
-        Command::Forward { mut ids, destination, .. } => {
+        Command::Forward {
+            mut ids,
+            destination,
+            ..
+        } => {
             if ids.is_empty() || ids.len() > MAX_SELECTION || ids.iter().any(|id| *id <= 0) {
                 bail!("Выберите от 1 до 100 сообщений.");
             }
@@ -823,7 +827,9 @@ async fn execute(
                 .get(&destination.id)
                 .context("Чат назначения недоступен.")?;
             let sources = request(client.get_messages_by_id(peer, &ids)).await?;
-            let valid = sources.iter().flatten()
+            let valid = sources
+                .iter()
+                .flatten()
                 .filter(|message| message.peer_id() == peer.id && can_forward(message))
                 .map(Message::id)
                 .collect::<std::collections::HashSet<_>>();
@@ -833,21 +839,27 @@ async fn execute(
             let forwarded = request(client.forward_messages(destination, &ids, peer))
                 .await
                 .context("Пересылка не подтверждена. Проверьте чат назначения перед повтором.")?;
-            let messages: Vec<_> = forwarded.into_iter().flatten()
+            let messages: Vec<_> = forwarded
+                .into_iter()
+                .flatten()
                 .filter(|message| message.peer_id() == destination.id)
                 .collect();
-            events.emit(Event::Forwarded {
-                peer: peer.id,
-                ids,
-                confirmed: messages.len(),
-            }).await?;
+            events
+                .emit(Event::Forwarded {
+                    peer: peer.id,
+                    ids,
+                    confirmed: messages.len(),
+                })
+                .await?;
             events.emit(Event::Changed).await?;
             for message in messages {
-                events.emit(Event::MessageUpdated {
-                    peer: destination.id,
-                    message: ChatMessage::from(&message),
-                    edited: false,
-                }).await?;
+                events
+                    .emit(Event::MessageUpdated {
+                        peer: destination.id,
+                        message: ChatMessage::from(&message),
+                        edited: false,
+                    })
+                    .await?;
             }
         }
         Command::React { id, emoji, .. } => {

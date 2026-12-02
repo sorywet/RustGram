@@ -662,7 +662,17 @@ impl RustGram {
         egui::Panel::top("conversation_title").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(title);
-                if ui.add_enabled(self.pending == 0, egui::Button::new(if self.selecting { "Снять выделение" } else { "Выбрать" })).clicked() {
+                if ui
+                    .add_enabled(
+                        self.pending == 0,
+                        egui::Button::new(if self.selecting {
+                            "Снять выделение"
+                        } else {
+                            "Выбрать"
+                        }),
+                    )
+                    .clicked()
+                {
                     if self.selecting {
                         self.clear_selection();
                     } else {
@@ -746,8 +756,17 @@ impl RustGram {
         }
         if self.selecting {
             ui.horizontal(|ui| {
-                ui.label(format!("Выбрано: {} / {MAX_SELECTION}", self.selected_messages.len()));
-                if ui.add_enabled(self.pending == 0 && !self.selected_messages.is_empty(), egui::Button::new("Переслать выбранные")).clicked() {
+                ui.label(format!(
+                    "Выбрано: {} / {MAX_SELECTION}",
+                    self.selected_messages.len()
+                ));
+                if ui
+                    .add_enabled(
+                        self.pending == 0 && !self.selected_messages.is_empty(),
+                        egui::Button::new("Переслать выбранные"),
+                    )
+                    .clicked()
+                {
                     self.forward_draft = Some(ForwardDraft {
                         source: peer,
                         ids: self.selected_messages.iter().copied().collect(),
@@ -833,7 +852,14 @@ impl RustGram {
                     }
                     if self.selecting && message.can_forward {
                         let mut checked = self.selected_messages.contains(&message.id);
-                        if ui.add_enabled(self.pending == 0 && (checked || self.selected_messages.len() < MAX_SELECTION), egui::Checkbox::new(&mut checked, "Выбрать сообщение")).changed() {
+                        if ui
+                            .add_enabled(
+                                self.pending == 0
+                                    && (checked || self.selected_messages.len() < MAX_SELECTION),
+                                egui::Checkbox::new(&mut checked, "Выбрать сообщение"),
+                            )
+                            .changed()
+                        {
                             if checked {
                                 self.selected_messages.insert(message.id);
                             } else {
@@ -849,7 +875,9 @@ impl RustGram {
                         message_bubble(
                             ui,
                             message,
-                            self.pending == 0 && !self.selecting && !self.edits.contains_key(&peer.id),
+                            self.pending == 0
+                                && !self.selecting
+                                && !self.edits.contains_key(&peer.id),
                             self.previews.get(&(peer.id, message.id)),
                             quote,
                         )

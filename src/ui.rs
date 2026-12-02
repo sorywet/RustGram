@@ -475,7 +475,11 @@ impl RustGram {
                     self.scroll_target = None;
                 }
                 self.messages = messages;
-                self.selected_messages.retain(|id| self.messages.iter().any(|message| message.id == *id && message.can_forward));
+                self.selected_messages.retain(|id| {
+                    self.messages
+                        .iter()
+                        .any(|message| message.id == *id && message.can_forward)
+                });
             }
             Event::HistoryWindow {
                 peer,
@@ -510,7 +514,11 @@ impl RustGram {
                 }
                 self.historical = true;
                 self.newer_available = newer;
-                self.selected_messages.retain(|id| self.messages.iter().any(|message| message.id == *id && message.can_forward));
+                self.selected_messages.retain(|id| {
+                    self.messages
+                        .iter()
+                        .any(|message| message.id == *id && message.can_forward)
+                });
             }
             Event::GlobalResults { query, hits }
                 if self.global_search && self.dialog_search.trim() == query =>
@@ -565,8 +573,16 @@ impl RustGram {
                     self.edits.remove(&peer);
                 }
             }
-            Event::Forwarded { peer, ids, confirmed } => {
-                if self.forward_draft.as_ref().is_some_and(|draft| draft.source.id == peer && draft.ids == ids) {
+            Event::Forwarded {
+                peer,
+                ids,
+                confirmed,
+            } => {
+                if self
+                    .forward_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.source.id == peer && draft.ids == ids)
+                {
                     self.forward_draft = None;
                 }
                 if self.selected.is_some_and(|selected| selected.id == peer) {
@@ -575,7 +591,10 @@ impl RustGram {
                 self.notice = Some(if confirmed == ids.len() {
                     format!("Переслано сообщений: {confirmed}.")
                 } else {
-                    format!("Telegram вернул {confirmed} из {} сообщений. Проверьте чат назначения перед повтором.", ids.len())
+                    format!(
+                        "Telegram вернул {confirmed} из {} сообщений. Проверьте чат назначения перед повтором.",
+                        ids.len()
+                    )
                 });
             }
             Event::Deleted { peer, id } => {
@@ -640,11 +659,9 @@ impl RustGram {
                     }
                     None => peer.kind() != PeerKind::Channel,
                 };
-                if self
-                    .forward_draft
-                    .as_ref()
-                    .is_some_and(|draft| matches_peer(draft.source.id) && draft.ids.iter().any(|id| ids.contains(id)))
-                {
+                if self.forward_draft.as_ref().is_some_and(|draft| {
+                    matches_peer(draft.source.id) && draft.ids.iter().any(|id| ids.contains(id))
+                }) {
                     self.forward_draft = None;
                 }
                 self.previews
