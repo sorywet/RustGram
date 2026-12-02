@@ -63,9 +63,12 @@ impl RustGram {
     }
 
     fn submit(&mut self, command: Command) -> bool {
+        let background = matches!(command, Command::Typing(_) | Command::Read { .. });
         match self.backend.commands.try_send(command) {
             Ok(()) => {
-                self.pending += 1;
+                if !background {
+                    self.pending += 1;
+                }
                 true
             }
             Err(_) => {
@@ -255,6 +258,29 @@ mod tests {
             receiver.try_recv().unwrap(),
             Command::RefreshDialogs
         ));
+    }
+
+    #[test]
+    fn status_requests_do_not_disable_input_or_complete_a_send() {
+        let context = egui::Context::default();
+        let mut app = RustGram::new(&context);
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (_event_sender, events) = tokio::sync::mpsc::channel(32);
+        app.backend = Backend { commands, events };
+        let peer = test_peer(1);
+        assert!(app.submit(Command::Typing(peer)));
+        assert_eq!(app.pending, 0);
+        assert!(matches!(receiver.try_recv().unwrap(), Command::Typing(_)));
+        assert!(app.submit(Command::Read { peer, max_id: 1 }));
+        assert_eq!(app.pending, 0);
+        assert!(matches!(receiver.try_recv().unwrap(), Command::Read { .. }));
+        assert!(app.submit(Command::Send {
+            peer,
+            text: "Тест".into()
+        }));
+        assert_eq!(app.pending, 1);
+        assert!(app.submit(Command::Typing(peer)));
+        assert_eq!(app.pending, 1);
     }
 
     #[test]

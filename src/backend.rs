@@ -146,6 +146,7 @@ async fn account(
             tokio::select! {
                 command = commands.recv() => {
                     let Some(command) = command else { break; };
+                    let background = matches!(command, Command::Typing(_) | Command::Read { .. });
                     if matches!(command, Command::Logout) {
                         match request(client.sign_out()).await {
                             Ok(_) => { signed_out = true; break; }
@@ -154,7 +155,7 @@ async fn account(
                     } else if let Err(error) = execute(&client, command, &mut peers, &mut newest, events).await {
                         events.error(error).await?;
                     }
-                    events.emit(Event::Done).await?;
+                    if !background { events.emit(Event::Done).await?; }
                 }
                 update = stream.next() => {
                     match update? {
@@ -271,12 +272,14 @@ async fn execute(
             }
         }
         Command::Typing(_) => {
-            request(
+            tokio::time::timeout(
+                Duration::from_secs(5),
                 client.action(peer).oneshot(
                     grammers_client::tl::enums::SendMessageAction::SendMessageTypingAction,
                 ),
             )
-            .await?;
+            .await
+            .context("Не удалось подтвердить статус набора текста за 5 секунд.")??;
         }
         _ => unreachable!(),
     }
