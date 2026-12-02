@@ -760,7 +760,10 @@ async fn execute(
             let input = input?;
             // Once the send RPC starts its outcome may be unknown. Never cancel it
             // or automatically retry it, since Telegram may already have accepted it.
-            if !matches!(cancel.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)) {
+            if !matches!(
+                cancel.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ) {
                 return events.emit(Event::DownloadCancelled).await;
             }
             events.emit(Event::UploadCommitting).await?;

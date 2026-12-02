@@ -76,6 +76,9 @@ pub(super) async fn prepare_file(
     reply_to: Option<i32>,
     events: &Emitter,
 ) -> Result<InputMessage> {
+    if !tokio::fs::metadata(path).await?.is_file() {
+        bail!("Выберите обычный файл.");
+    }
     let file = tokio::fs::File::open(path)
         .await
         .context("Не удалось открыть выбранный файл.")?;
@@ -84,8 +87,11 @@ pub(super) async fn prepare_file(
         bail!("Выберите обычный непустой файл размером до 64 МиБ.");
     }
     let size = info.len() as usize;
-    let name = path.file_name().and_then(|name| name.to_str())
-        .context("Недопустимое имя файла.")?.to_owned();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Недопустимое имя файла.")?
+        .to_owned();
     let mut reader = ProgressReader {
         file,
         events,
@@ -93,11 +99,19 @@ pub(super) async fn prepare_file(
         reported: 0,
         total: size,
     };
-    events.emit(Event::UploadProgress { bytes: 0, total: size }).await?;
-    let uploaded = tokio::time::timeout(TRANSFER_TIMEOUT, client.upload_stream(&mut reader, size, name))
-        .await
-        .context("Загрузка файла не завершилась за 180 секунд.")?
-        .context("Не удалось загрузить файл в Telegram.")?;
+    events
+        .emit(Event::UploadProgress {
+            bytes: 0,
+            total: size,
+        })
+        .await?;
+    let uploaded = tokio::time::timeout(
+        TRANSFER_TIMEOUT,
+        client.upload_stream(&mut reader, size, name),
+    )
+    .await
+    .context("Загрузка файла не завершилась за 180 секунд.")?
+    .context("Не удалось загрузить файл в Telegram.")?;
     if reader.read != size {
         bail!("Размер файла изменился во время загрузки.");
     }
@@ -129,10 +143,15 @@ impl AsyncRead for ProgressReader<'_> {
             self.read += buffer.filled().len() - before;
             if self.read == self.total || self.read.saturating_sub(self.reported) >= 256 * 1024 {
                 // These are bytes read for upload, not server-confirmed message delivery.
-                if self.events.sender.try_send(Event::UploadProgress {
-                    bytes: self.read.min(self.total),
-                    total: self.total,
-                }).is_ok() {
+                if self
+                    .events
+                    .sender
+                    .try_send(Event::UploadProgress {
+                        bytes: self.read.min(self.total),
+                        total: self.total,
+                    })
+                    .is_ok()
+                {
                     self.reported = self.read;
                     self.events.context.request_repaint();
                 }

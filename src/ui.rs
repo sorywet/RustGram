@@ -874,7 +874,11 @@ impl eframe::App for RustGram {
                 if self.upload_committing {
                     ui.label("Ожидание подтверждения отправки Telegram…");
                 } else if let Some((bytes, total)) = self.upload_progress {
-                    ui.label(format!("Подготовлено к загрузке: {} / {} КиБ", bytes / 1024, total / 1024));
+                    ui.label(format!(
+                        "Подготовлено к загрузке: {} / {} КиБ",
+                        bytes / 1024,
+                        total / 1024
+                    ));
                     ui.add(egui::ProgressBar::new(bytes as f32 / total.max(1) as f32));
                 }
                 if let Some((bytes, total)) = self.transfer_progress {
@@ -1149,14 +1153,20 @@ mod tests {
         let context = egui::Context::default();
         let mut app = RustGram::empty(&context);
         let peer = test_peer(1);
-        app.attachments.insert(peer.id, AttachmentDraft {
-            path: "photo.jpg".into(),
-            photo: true,
-        });
+        app.attachments.insert(
+            peer.id,
+            AttachmentDraft {
+                path: "photo.jpg".into(),
+                photo: true,
+            },
+        );
         app.drafts.insert(peer.id, "Подпись".into());
         let (cancel, _receiver) = tokio::sync::oneshot::channel();
         app.transfer_cancel = Some(cancel);
-        app.apply_event(Event::UploadProgress { bytes: 1024, total: 2048 });
+        app.apply_event(Event::UploadProgress {
+            bytes: 1024,
+            total: 2048,
+        });
         app.apply_event(Event::UploadCommitting);
         assert!(app.transfer_cancel.is_none() && app.upload_committing);
         app.apply_event(Event::DownloadCancelled);
