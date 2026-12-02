@@ -53,6 +53,7 @@ impl RustGram {
             && self.selected.is_none_or(|current| current.id != peer.id)
         {
             self.selected = Some(peer);
+            self.delete_confirmation = None;
             self.messages.clear();
             self.read = None;
             self.last_typing = None;
@@ -68,34 +69,79 @@ impl RustGram {
     fn composer(&mut self, ui: &mut egui::Ui, peer: PeerRef) {
         let mut send = false;
         let mut typing = false;
+        let mut cancel = false;
+        let editing = self.edits.contains_key(&peer.id);
+        let reply = self.reply_targets.get(&peer.id).copied();
         ui.add_enabled_ui(self.pending == 0, |ui| {
-            let draft = self.drafts.entry(peer.id).or_default();
+            if editing || reply.is_some() {
+                ui.horizontal(|ui| {
+                    cancel = ui.button("×").on_hover_text("Отменить").clicked();
+                    if editing {
+                        ui.label(RichText::new("Редактирование сообщения").strong());
+                    } else if let Some(id) = reply {
+                        let preview = self
+                            .messages
+                            .iter()
+                            .find(|message| message.id == id)
+                            .map(|message| message.text.as_str());
+                        ui.add(
+                            egui::Label::new(preview.unwrap_or("Ответ на сообщение")).truncate(),
+                        );
+                    }
+                });
+            }
+            let draft = if let Some(edit) = self.edits.get_mut(&peer.id) {
+                &mut edit.text
+            } else {
+                self.drafts.entry(peer.id).or_default()
+            };
             let response = ui.add(
                 egui::TextEdit::multiline(draft)
-                    .desired_rows(3)
+                    .desired_rows(2)
                     .desired_width(f32::INFINITY)
                     .hint_text("Сообщение"),
             );
-            typing = response.changed() && !draft.is_empty();
+            typing = !editing && response.changed() && !draft.is_empty();
             let shortcut = response.has_focus()
                 && ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
+                let label = if editing { "Сохранить" } else { "Отправить" };
                 send = ui
-                    .add_enabled(
-                        validate_message(draft).is_ok(),
-                        egui::Button::new("Отправить"),
-                    )
+                    .add_enabled(validate_message(draft).is_ok(), egui::Button::new(label))
                     .clicked()
                     || shortcut;
                 ui.label("Ctrl/Cmd + Enter");
             });
         });
-        if send {
-            let text = self.drafts.get(&peer.id).cloned().unwrap_or_default();
-            match validate_message(&text) {
+        if cancel {
+            if editing {
+                self.edits.remove(&peer.id);
+            } else {
+                self.reply_targets.remove(&peer.id);
+            }
+        } else if send {
+            let command = if let Some(edit) = self.edits.get(&peer.id) {
+                Command::Edit {
+                    peer,
+                    id: edit.id,
+                    original: edit.original.clone(),
+                    text: edit.text.clone(),
+                }
+            } else {
+                Command::Send {
+                    peer,
+                    text: self.drafts.get(&peer.id).cloned().unwrap_or_default(),
+                    reply_to: reply,
+                }
+            };
+            let text = match &command {
+                Command::Edit { text, .. } | Command::Send { text, .. } => text,
+                _ => unreachable!(),
+            };
+            match validate_message(text) {
                 Ok(()) => {
                     self.error = None;
-                    self.submit(Command::Send { peer, text });
+                    self.submit(command);
                 }
                 Err(error) => self.error = Some(error.into()),
             }
@@ -107,6 +153,30 @@ impl RustGram {
         {
             self.last_typing = Some(Instant::now());
         }
+    }
+
+    fn confirm_delete(&mut self, ui: &mut egui::Ui, peer: PeerRef) {
+        let Some((target, id)) = self.delete_confirmation else {
+            return;
+        };
+        if target != peer.id {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Удалить сообщение у всех участников?");
+            if ui.button("Отмена").clicked() {
+                self.delete_confirmation = None;
+            }
+            if ui
+                .add_enabled(self.pending == 0, egui::Button::new("Удалить у всех"))
+                .clicked()
+            {
+                self.error = None;
+                if self.submit(Command::Delete { peer, id }) {
+                    self.delete_confirmation = None;
+                }
+            }
+        });
     }
 
     pub(super) fn conversation(&mut self, ui: &mut egui::Ui) {
@@ -125,8 +195,12 @@ impl RustGram {
         egui::Panel::top("conversation_title").show(ui, |ui| {
             ui.heading(title);
         });
-        egui::Panel::bottom("composer").show(ui, |ui| self.composer(ui, peer));
+        egui::Panel::bottom("composer").show(ui, |ui| {
+            self.confirm_delete(ui, peer);
+            self.composer(ui, peer);
+        });
         let mut read = None;
+        let mut action = None;
         let background = if ui.visuals().dark_mode {
             egui::Color32::from_rgb(14, 22, 33)
         } else {
@@ -155,14 +229,41 @@ impl RustGram {
                 }
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for message in &self.messages {
-                    if message_bubble(ui, message) {
+                    let (visible, choice) = message_bubble(
+                        ui,
+                        message,
+                        self.pending == 0 && !self.edits.contains_key(&peer.id),
+                    );
+                    if visible {
                         read = Some(message.id);
+                    }
+                    if let Some(choice) = choice {
+                        action = Some((message.id, choice));
                     }
                 }
                 if self.messages.is_empty() && self.pending == 0 {
                     ui.label("Сообщений нет");
                 }
             });
+        if let Some((id, choice)) = action
+            && let Some(message) = self.messages.iter().find(|message| message.id == id)
+        {
+            match choice {
+                MessageAction::Reply => {
+                    self.reply_targets.insert(peer.id, id);
+                }
+                MessageAction::Edit => {
+                    self.edits.entry(peer.id).or_insert_with(|| EditDraft {
+                        id,
+                        original: message.text.clone(),
+                        text: message.text.clone(),
+                    });
+                }
+                MessageAction::Delete => {
+                    self.delete_confirmation = Some((peer.id, id));
+                }
+            }
+        }
         let newest = self.messages.last().map(|message| message.id);
         if let Some(max_id) = read
             && self.pending == 0
@@ -176,9 +277,18 @@ impl RustGram {
     }
 }
 
+enum MessageAction {
+    Reply,
+    Edit,
+    Delete,
+}
+
 // Layout reference: Telegram Desktop, Telegram/SourceFiles/ui/chat/chat.style.
-// Keep the original timestamp and selectable text; delivery status is not yet available.
-fn message_bubble(ui: &mut egui::Ui, message: &ChatMessage) -> bool {
+fn message_bubble(
+    ui: &mut egui::Ui,
+    message: &ChatMessage,
+    actions_enabled: bool,
+) -> (bool, Option<MessageAction>) {
     let dark = ui.visuals().dark_mode;
     let fill = match (dark, message.outgoing) {
         (true, true) => egui::Color32::from_rgb(43, 82, 120),
@@ -215,13 +325,54 @@ fn message_bubble(ui: &mut egui::Ui, message: &ChatMessage) -> bool {
                         let sender = RichText::new(&message.sender).strong();
                         ui.label(sender.color(text_color));
                     }
+                    if let Some(id) = message.reply_to {
+                        ui.label(
+                            RichText::new(format!("Ответ на сообщение №{id}"))
+                                .size(12.0)
+                                .color(date_color),
+                        );
+                    }
                     let response = ui.add(
                         egui::Label::new(RichText::new(&message.text).color(text_color))
                             .wrap()
                             .selectable(true),
                     );
-                    ui.label(RichText::new(&message.date).size(11.0).color(date_color));
-                    ui.is_rect_visible(response.rect)
+                    let mut action = None;
+                    response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(
+                                actions_enabled && message.can_reply,
+                                egui::Button::new("Ответить"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(MessageAction::Reply);
+                            ui.close();
+                        }
+                        if message.can_edit
+                            && ui
+                                .add_enabled(actions_enabled, egui::Button::new("Изменить"))
+                                .clicked()
+                        {
+                            action = Some(MessageAction::Edit);
+                            ui.close();
+                        }
+                        if message.can_delete
+                            && ui
+                                .add_enabled(actions_enabled, egui::Button::new("Удалить"))
+                                .clicked()
+                        {
+                            action = Some(MessageAction::Delete);
+                            ui.close();
+                        }
+                    });
+                    let date = if message.edited {
+                        format!("изменено · {}", message.date)
+                    } else {
+                        message.date.clone()
+                    };
+                    ui.label(RichText::new(date).size(11.0).color(date_color));
+                    (ui.is_rect_visible(response.rect), action)
                 })
                 .inner
             })

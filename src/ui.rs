@@ -16,6 +16,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{backend::Backend, model::*};
 
+struct EditDraft {
+    id: i32,
+    original: String,
+    text: String,
+}
+
 pub struct RustGram {
     backend: Backend,
     stage: Stage,
@@ -38,6 +44,9 @@ pub struct RustGram {
     selected: Option<PeerRef>,
     messages: Vec<ChatMessage>,
     drafts: HashMap<PeerId, String>,
+    reply_targets: HashMap<PeerId, i32>,
+    edits: HashMap<PeerId, EditDraft>,
+    delete_confirmation: Option<(PeerId, i32)>,
     dirty: bool,
     reload_history: bool,
     older_available: bool,
@@ -98,6 +107,9 @@ impl RustGram {
             selected: None,
             messages: Vec::new(),
             drafts: HashMap::new(),
+            reply_targets: HashMap::new(),
+            edits: HashMap::new(),
+            delete_confirmation: None,
             dirty: false,
             reload_history: false,
             older_available: true,
@@ -162,6 +174,7 @@ impl RustGram {
                 }) {
                     self.selected = None;
                     self.messages.clear();
+                    self.delete_confirmation = None;
                 }
             }
             Event::History {
@@ -185,6 +198,26 @@ impl RustGram {
                 if let Some(draft) = self.drafts.get_mut(&peer) {
                     draft.zeroize();
                 }
+                self.reply_targets.remove(&peer);
+            }
+            Event::Edited { peer, id } => {
+                if self.edits.get(&peer).is_some_and(|edit| edit.id == id) {
+                    self.edits.remove(&peer);
+                }
+            }
+            Event::Deleted { peer, id } => {
+                if self.selected.is_some_and(|selected| selected.id == peer) {
+                    self.messages.retain(|message| message.id != id);
+                }
+                if self.reply_targets.get(&peer) == Some(&id) {
+                    self.reply_targets.remove(&peer);
+                }
+                if self.edits.get(&peer).is_some_and(|edit| edit.id == id) {
+                    self.edits.remove(&peer);
+                }
+                if self.delete_confirmation == Some((peer, id)) {
+                    self.delete_confirmation = None;
+                }
             }
             Event::Changed => self.dirty = true,
             Event::LoggedOut => {
@@ -199,6 +232,9 @@ impl RustGram {
                     draft.zeroize();
                 }
                 self.drafts.clear();
+                self.reply_targets.clear();
+                self.edits.clear();
+                self.delete_confirmation = None;
                 self.dirty = false;
                 self.reload_history = false;
                 self.phone.zeroize();
@@ -206,6 +242,7 @@ impl RustGram {
                 self.password.zeroize();
             }
             Event::Disconnected => {
+                self.delete_confirmation = None;
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
@@ -299,6 +336,11 @@ mod tests {
             sender: "Тестовый собеседник".into(),
             text: format!("Тестовое сообщение {id}"),
             outgoing: false,
+            reply_to: None,
+            edited: false,
+            can_reply: true,
+            can_edit: false,
+            can_delete: false,
         }
     }
 
@@ -342,7 +384,8 @@ mod tests {
         assert!(matches!(receiver.try_recv().unwrap(), Command::Read { .. }));
         assert!(app.submit(Command::Send {
             peer,
-            text: "Тест".into()
+            text: "Тест".into(),
+            reply_to: None,
         }));
         assert_eq!(app.pending, 1);
         assert!(app.submit(Command::Typing(peer)));
@@ -394,6 +437,52 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
+    }
+
+    #[test]
+    fn message_actions_are_scoped_to_peer_and_confirmed_by_server() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let peer = test_peer(1);
+        let other = test_peer(2);
+        app.selected = Some(peer);
+        app.messages = vec![test_message(7), test_message(8)];
+        app.drafts.insert(peer.id, "Черновик".into());
+        app.reply_targets.insert(peer.id, 7);
+        app.reply_targets.insert(other.id, 7);
+        app.edits.insert(
+            peer.id,
+            EditDraft {
+                id: 8,
+                original: "До".into(),
+                text: "После".into(),
+            },
+        );
+        app.apply_event(Event::Error("Ошибка".into()));
+        assert_eq!(app.edits[&peer.id].text, "После");
+        app.apply_event(Event::Edited {
+            peer: other.id,
+            id: 8,
+        });
+        assert!(app.edits.contains_key(&peer.id));
+        app.apply_event(Event::Edited {
+            peer: peer.id,
+            id: 8,
+        });
+        assert!(!app.edits.contains_key(&peer.id));
+        assert_eq!(app.drafts[&peer.id], "Черновик");
+        app.apply_event(Event::Deleted {
+            peer: other.id,
+            id: 7,
+        });
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.reply_targets.get(&peer.id), Some(&7));
+        app.apply_event(Event::Deleted {
+            peer: peer.id,
+            id: 7,
+        });
+        assert_eq!(app.messages[0].id, 8);
+        assert!(app.reply_targets.is_empty());
     }
 
     #[test]

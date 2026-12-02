@@ -8,7 +8,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use eframe::egui;
-use grammers_client::{Client, message::Message, update::Update};
+use grammers_client::{
+    Client,
+    message::{InputMessage, Message},
+    update::Update,
+};
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, UpdatesConfiguration};
 use grammers_session::{
     storages::SqliteSession,
@@ -255,6 +259,15 @@ async fn history(client: &Client, peer: PeerRef, before: Option<i32>) -> Result<
     .await
 }
 
+async fn message_in_peer(client: &Client, peer: PeerRef, id: i32) -> Result<Message> {
+    let messages = request(client.get_messages_by_id(peer, &[id])).await?;
+    messages
+        .into_iter()
+        .flatten()
+        .find(|message| message.peer_id() == peer.id && message.id() == id)
+        .context("Сообщение больше недоступно в этом чате.")
+}
+
 async fn execute(
     client: &Client,
     command: Command,
@@ -270,6 +283,8 @@ async fn execute(
     let peer = match &command {
         Command::History { peer, .. }
         | Command::Send { peer, .. }
+        | Command::Edit { peer, .. }
+        | Command::Delete { peer, .. }
         | Command::Read { peer, .. }
         | Command::Typing(peer) => *peers
             .get(&peer.id)
@@ -290,12 +305,49 @@ async fn execute(
                 })
                 .await?;
         }
-        Command::Send { text, .. } => {
+        Command::Send { text, reply_to, .. } => {
             validate_message(&text).map_err(anyhow::Error::msg)?;
+            if let Some(id) = reply_to {
+                let target = message_in_peer(client, peer, id).await?;
+                if !can_reply(&target) {
+                    bail!("На это сообщение нельзя ответить.");
+                }
+            }
+            let input = InputMessage::new().text(text).reply_to(reply_to);
             // A timeout can follow server acceptance: preserve the draft and never retry automatically.
-            request(client.send_message(peer, text)).await
+            request(client.send_message(peer, input)).await
                 .context("Отправка не подтверждена. Проверьте историю перед повтором, чтобы не отправить дважды.")?;
             events.emit(Event::Sent { peer: peer.id }).await?;
+            events.emit(Event::Changed).await?;
+        }
+        Command::Edit {
+            id, original, text, ..
+        } => {
+            validate_message(&text).map_err(anyhow::Error::msg)?;
+            let target = message_in_peer(client, peer, id).await?;
+            if !can_edit_text(&target) {
+                bail!("Редактирование этого сообщения недоступно.");
+            }
+            if target.text() != text {
+                if target.text() != original {
+                    bail!("Сообщение уже изменилось. Отмените редактирование и откройте его заново.");
+                }
+                request(client.edit_message(peer, id, text))
+                    .await
+                    .context("Изменение не подтверждено. Проверьте историю перед повтором.")?;
+            }
+            events.emit(Event::Edited { peer: peer.id, id }).await?;
+            events.emit(Event::Changed).await?;
+        }
+        Command::Delete { id, .. } => {
+            let target = message_in_peer(client, peer, id).await?;
+            if !target.outgoing() || !can_reply(&target) {
+                bail!("Удаление этого сообщения недоступно.");
+            }
+            request(client.delete_messages(peer, &[id]))
+                .await
+                .context("Удаление не подтверждено. Проверьте историю перед повтором.")?;
+            events.emit(Event::Deleted { peer: peer.id, id }).await?;
             events.emit(Event::Changed).await?;
         }
         Command::Read { max_id, .. } => {

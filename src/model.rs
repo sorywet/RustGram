@@ -75,6 +75,29 @@ pub struct ChatMessage {
     pub sender: String,
     pub text: String,
     pub outgoing: bool,
+    pub reply_to: Option<i32>,
+    pub edited: bool,
+    pub can_reply: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+pub fn can_edit_text(message: &Message) -> bool {
+    message.outgoing()
+        && !message.text().is_empty()
+        && message.media().is_none()
+        && message.rich_message().is_none()
+        && message.fmt_entities().is_none_or(Vec::is_empty)
+        && message.forward_header().is_none()
+        && message.via_bot_id().is_none()
+        && message.reply_markup().is_none()
+}
+
+pub fn can_reply(message: &Message) -> bool {
+    message.action().is_none()
+        && (!message.text().is_empty()
+            || message.media().is_some()
+            || message.rich_message().is_some())
 }
 
 impl From<&Message> for ChatMessage {
@@ -99,6 +122,11 @@ impl From<&Message> for ChatMessage {
                 .to_owned(),
             text,
             outgoing: message.outgoing(),
+            reply_to: message.reply_to_message_id(),
+            edited: message.edit_date().is_some(),
+            can_reply: can_reply(message),
+            can_edit: can_edit_text(message),
+            can_delete: message.outgoing() && can_reply(message),
         }
     }
 }
@@ -114,7 +142,21 @@ pub enum Command {
     History { peer: PeerRef, before: Option<i32> },
     Read { peer: PeerRef, max_id: i32 },
     Typing(PeerRef),
-    Send { peer: PeerRef, text: String },
+    Send {
+        peer: PeerRef,
+        text: String,
+        reply_to: Option<i32>,
+    },
+    Edit {
+        peer: PeerRef,
+        id: i32,
+        original: String,
+        text: String,
+    },
+    Delete {
+        peer: PeerRef,
+        id: i32,
+    },
     Logout,
 }
 
@@ -132,6 +174,14 @@ pub enum Event {
     },
     Sent {
         peer: PeerId,
+    },
+    Edited {
+        peer: PeerId,
+        id: i32,
+    },
+    Deleted {
+        peer: PeerId,
+        id: i32,
     },
     Changed,
     Error(String),
