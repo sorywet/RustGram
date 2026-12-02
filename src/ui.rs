@@ -81,6 +81,7 @@ impl RustGram {
                 self.stage = stage;
                 self.error = None;
                 if stage == Stage::Ready {
+                    self.read = None;
                     self.phone.zeroize();
                     self.code.zeroize();
                     self.password.zeroize();
@@ -157,15 +158,15 @@ impl RustGram {
             self.backend = Backend::spawn(context.clone());
         }
         if self.pending == 0 && self.stage == Stage::Ready {
-            if self.dirty {
-                self.dirty = false;
-                self.reload_history = self.selected.is_some();
-                self.submit(Command::RefreshDialogs);
-            } else if self.reload_history {
+            if self.reload_history {
                 self.reload_history = false;
                 if let Some(peer) = self.selected {
                     self.submit(Command::History { peer, before: None });
                 }
+            } else if self.dirty {
+                self.dirty = false;
+                self.reload_history = self.selected.is_some();
+                self.submit(Command::RefreshDialogs);
             }
         }
     }
@@ -233,14 +234,41 @@ mod tests {
     }
 
     #[test]
+    fn incoming_events_cannot_starve_open_chat_refresh() {
+        let context = egui::Context::default();
+        let mut app = RustGram::new(&context);
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (_event_sender, events) = tokio::sync::mpsc::channel(32);
+        app.backend = Backend { commands, events };
+        app.stage = Stage::Ready;
+        app.selected = Some(test_peer(1));
+        app.reload_history = true;
+        app.dirty = true;
+        app.receive(&context);
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Command::History { .. }
+        ));
+        app.apply_event(Event::Done);
+        app.receive(&context);
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Command::RefreshDialogs
+        ));
+    }
+
+    #[test]
     fn failed_send_and_disconnect_preserve_draft_until_confirmation() {
         let context = egui::Context::default();
         let mut app = RustGram::new(&context);
         let peer = test_peer(1);
         app.drafts.insert(peer.id, "Не терять текст".into());
+        app.read = Some((peer.id, 1));
         app.apply_event(Event::Error("Отправка не подтверждена".into()));
         app.apply_event(Event::Disconnected);
         assert_eq!(app.drafts[&peer.id], "Не терять текст");
+        app.apply_event(Event::Stage(Stage::Ready));
+        assert!(app.read.is_none());
         app.apply_event(Event::Sent { peer: peer.id });
         assert!(app.drafts[&peer.id].is_empty());
         app.drafts.insert(peer.id, "Удалить при выходе".into());

@@ -12,6 +12,7 @@ impl RustGram {
         {
             self.error = None;
             self.dirty = true;
+            self.read = None;
         }
         let mut selected = None;
         egui::ScrollArea::vertical().id_salt("dialogs").show_rows(
