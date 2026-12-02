@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use std::{net::{IpAddr, SocketAddr}, sync::Mutex};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Mutex,
+};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::aead;
@@ -249,12 +252,16 @@ fn valid_credential(value: &str) -> bool {
 }
 
 pub fn load_proxy() -> Result<ProxyProfiles> {
-    let _guard = VAULT_LOCK.lock().map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
+    let _guard = VAULT_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
     load_proxy_at(&config_dir()?, &NativeVault)
 }
 
 pub fn save_proxy(profiles: &ProxyProfiles) -> Result<()> {
-    let _guard = VAULT_LOCK.lock().map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
+    let _guard = VAULT_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Хранилище прокси недоступно."))?;
     save_proxy_at(&config_dir()?, profiles, &NativeVault)
 }
 
@@ -271,19 +278,25 @@ impl NativeVault {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         bail!("Системное хранилище недоступно на этой ОС.");
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        keyring::Entry::new(SERVICE, id).map_err(|_| anyhow::anyhow!("Не удалось открыть системное хранилище прокси."))
+        keyring::Entry::new(SERVICE, id)
+            .map_err(|_| anyhow::anyhow!("Не удалось открыть системное хранилище прокси."))
     }
 }
 
 impl Vault for NativeVault {
     fn put(&self, id: &str, secret: &[u8]) -> Result<()> {
-        Self::entry(id)?.set_secret(secret)
+        Self::entry(id)?
+            .set_secret(secret)
             .map_err(|_| anyhow::anyhow!("Не удалось сохранить ключ прокси в системном хранилище."))
     }
 
     fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
-        Self::entry(id)?.get_secret().map(Zeroizing::new)
-            .map_err(|_| anyhow::anyhow!("Разблокируйте системное хранилище: ключ прокси недоступен."))
+        Self::entry(id)?
+            .get_secret()
+            .map(Zeroizing::new)
+            .map_err(|_| {
+                anyhow::anyhow!("Разблокируйте системное хранилище: ключ прокси недоступен.")
+            })
     }
 
     fn remove(&self, id: &str) {
@@ -381,7 +394,10 @@ fn read_proxy_file(root: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
 }
 
 fn has_credentials(profiles: &ProxyProfiles) -> bool {
-    profiles.profiles.iter().any(|config| !config.username.is_empty() || !config.password.is_empty())
+    profiles
+        .profiles
+        .iter()
+        .any(|config| !config.username.is_empty() || !config.password.is_empty())
 }
 
 fn serialize_profiles(profiles: &ProxyProfiles) -> Result<Zeroizing<Vec<u8>>> {
@@ -389,7 +405,13 @@ fn serialize_profiles(profiles: &ProxyProfiles) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
     bytes.extend_from_slice(PROXY_HEADER.as_bytes());
     writeln!(&mut *bytes, "{}", u8::from(profiles.enabled))?;
-    writeln!(&mut *bytes, "{}", profiles.selected.map_or_else(|| "-".into(), |index| index.to_string()))?;
+    writeln!(
+        &mut *bytes,
+        "{}",
+        profiles
+            .selected
+            .map_or_else(|| "-".into(), |index| index.to_string())
+    )?;
     for config in &profiles.profiles {
         bytes.extend_from_slice(config.endpoint()?.as_bytes());
         bytes.push(b'\n');
@@ -404,8 +426,15 @@ fn encrypted_id(content: &str) -> Result<Option<&str>> {
     let Some(body) = content.strip_prefix(ENCRYPTED_HEADER) else {
         return Ok(None);
     };
-    let id = body.split('\n').next().context("Нет идентификатора ключа.")?;
-    if id.len() != 22 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+    let id = body
+        .split('\n')
+        .next()
+        .context("Нет идентификатора ключа.")?;
+    if id.len() != 22
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
         bail!("Неверный идентификатор ключа прокси.");
     }
     Ok(Some(id))
@@ -421,22 +450,32 @@ fn decode_v3(content: &str, vault: &impl Vault) -> Result<ProxyProfiles> {
     }
     let id = encrypted_id(content)?.context("Неверный формат защищённых настроек.")?;
     let body = content.strip_prefix(ENCRYPTED_HEADER).unwrap();
-    let mut lines = body.strip_suffix('\n').context("Неверный формат защищённых настроек.")?.split('\n');
+    let mut lines = body
+        .strip_suffix('\n')
+        .context("Неверный формат защищённых настроек.")?
+        .split('\n');
     let _ = lines.next();
-    let nonce = URL_SAFE_NO_PAD.decode(lines.next().context("Нет nonce.")?)
+    let nonce = URL_SAFE_NO_PAD
+        .decode(lines.next().context("Нет nonce.")?)
         .map_err(|_| anyhow::anyhow!("Неверный nonce."))?;
     let nonce = aead::Nonce::try_assume_unique_for_key(&nonce)
         .map_err(|_| anyhow::anyhow!("Неверный nonce."))?;
-    let mut ciphertext = Zeroizing::new(URL_SAFE_NO_PAD.decode(lines.next().context("Нет шифртекста.")?)
-        .map_err(|_| anyhow::anyhow!("Неверный шифртекст."))?);
+    let mut ciphertext = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(lines.next().context("Нет шифртекста.")?)
+            .map_err(|_| anyhow::anyhow!("Неверный шифртекст."))?,
+    );
     if lines.next().is_some() {
         bail!("Лишние данные в защищённых настройках.");
     }
     let secret = vault.get(id)?;
-    let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &secret)
-        .map_err(|_| anyhow::anyhow!("Неверный ключ прокси."))?);
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &secret)
+            .map_err(|_| anyhow::anyhow!("Неверный ключ прокси."))?,
+    );
     let aad = format!("{ENCRYPTED_HEADER}{id}");
-    let plaintext = key.open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut ciphertext)
+    let plaintext = key
+        .open_in_place(nonce, aead::Aad::from(aad.as_bytes()), &mut ciphertext)
         .map_err(|_| anyhow::anyhow!("Защищённые настройки прокси повреждены или ключ неверен."))?;
     parse_profiles(std::str::from_utf8(plaintext).context("Неверный формат защищённых настроек.")?)
 }
@@ -462,7 +501,10 @@ fn save_proxy_at(root: &Path, profiles: &ProxyProfiles, vault: &impl Vault) -> R
     check_path(&path, "Файл прокси")?;
     let old = read_proxy_file(root)?;
     let old_id = match old.as_ref() {
-        Some(bytes) => encrypted_id(std::str::from_utf8(bytes).context("Неверный формат файла прокси.")?)?.map(str::to_owned),
+        Some(bytes) => {
+            encrypted_id(std::str::from_utf8(bytes).context("Неверный формат файла прокси.")?)?
+                .map(str::to_owned)
+        }
         None => None,
     };
     // Do not replace an inaccessible encrypted configuration with a fresh empty one.
@@ -482,20 +524,34 @@ fn save_proxy_at(root: &Path, profiles: &ProxyProfiles, vault: &impl Vault) -> R
         let mut nonce = [0; 12];
         let mut secret = Zeroizing::new([0; 32]);
         for bytes in [&mut random_id[..], &mut nonce[..], &mut secret[..]] {
-            getrandom::fill(bytes).map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
+            getrandom::fill(bytes)
+                .map_err(|_| anyhow::anyhow!("Нет источника случайных чисел."))?;
         }
         let id = URL_SAFE_NO_PAD.encode(random_id);
-        let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &secret[..])
-            .map_err(|_| anyhow::anyhow!("Не удалось создать ключ прокси."))?);
+        let key = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, &secret[..])
+                .map_err(|_| anyhow::anyhow!("Не удалось создать ключ прокси."))?,
+        );
         let aad = format!("{ENCRYPTED_HEADER}{id}");
-        key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(aad.as_bytes()), &mut *plaintext)
-            .map_err(|_| anyhow::anyhow!("Не удалось зашифровать настройки прокси."))?;
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad.as_bytes()),
+            &mut *plaintext,
+        )
+        .map_err(|_| anyhow::anyhow!("Не удалось зашифровать настройки прокси."))?;
         vault.put(&id, &secret[..])?;
-        if !vault.get(&id).is_ok_and(|saved| saved.as_slice() == &secret[..]) {
+        if !vault
+            .get(&id)
+            .is_ok_and(|saved| saved.as_slice() == &secret[..])
+        {
             vault.remove(&id);
             bail!("Системное хранилище не подтвердило сохранение ключа.");
         }
-        let text = format!("{ENCRYPTED_HEADER}{id}\n{}\n{}\n", URL_SAFE_NO_PAD.encode(nonce), URL_SAFE_NO_PAD.encode(&*plaintext));
+        let text = format!(
+            "{ENCRYPTED_HEADER}{id}\n{}\n{}\n",
+            URL_SAFE_NO_PAD.encode(nonce),
+            URL_SAFE_NO_PAD.encode(&*plaintext)
+        );
         new_id = Some(id);
         Zeroizing::new(text.into_bytes())
     } else {
@@ -523,7 +579,10 @@ fn save_proxy_at(root: &Path, profiles: &ProxyProfiles, vault: &impl Vault) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::{Cell, RefCell}, collections::HashMap};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+    };
 
     #[derive(Default)]
     struct TestVault {
@@ -533,15 +592,23 @@ mod tests {
 
     impl Vault for TestVault {
         fn put(&self, id: &str, secret: &[u8]) -> Result<()> {
-            if self.unavailable.get() { bail!("Хранилище недоступно."); }
-            self.keys.borrow_mut().insert(id.into(), Zeroizing::new(secret.to_vec()));
+            if self.unavailable.get() {
+                bail!("Хранилище недоступно.");
+            }
+            self.keys
+                .borrow_mut()
+                .insert(id.into(), Zeroizing::new(secret.to_vec()));
             Ok(())
         }
         fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
-            if self.unavailable.get() { bail!("Хранилище недоступно."); }
+            if self.unavailable.get() {
+                bail!("Хранилище недоступно.");
+            }
             self.keys.borrow().get(id).cloned().context("Нет ключа.")
         }
-        fn remove(&self, id: &str) { self.keys.borrow_mut().remove(id); }
+        fn remove(&self, id: &str) {
+            self.keys.borrow_mut().remove(id);
+        }
     }
 
     #[test]
@@ -604,7 +671,13 @@ mod tests {
         assert_eq!(saved.active().unwrap().unwrap().host, "example.org");
         profiles.enabled = false;
         save_proxy_at(&root, &profiles, &vault).unwrap();
-        assert!(load_proxy_at(&root, &vault).unwrap().active().unwrap().is_none());
+        assert!(
+            load_proxy_at(&root, &vault)
+                .unwrap()
+                .active()
+                .unwrap()
+                .is_none()
+        );
         profiles.enabled = true;
         profiles.selected = None;
         assert!(save_proxy_at(&root, &profiles, &vault).is_err());
@@ -633,11 +706,16 @@ mod tests {
     #[test]
     fn legacy_migration_is_fail_closed_and_authenticated() {
         let root = std::env::temp_dir().join(format!(
-            "rustgram-vault-{}-{}", std::process::id(), TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            "rustgram-vault-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
         ensure_private_dir(&root).unwrap();
         let legacy = "RustGram proxy v1\n1\nsocks5://user:pass@127.0.0.1:1080\n";
-        write_replace(&root.join("tmp"), &root.join(FILE), |file| file.write_all(legacy.as_bytes())).unwrap();
+        write_replace(&root.join("tmp"), &root.join(FILE), |file| {
+            file.write_all(legacy.as_bytes())
+        })
+        .unwrap();
         let vault = TestVault::default();
         vault.unavailable.set(true);
         assert!(load_proxy_at(&root, &vault).is_err());
