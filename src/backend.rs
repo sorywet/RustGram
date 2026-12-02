@@ -158,12 +158,15 @@ impl Backend {
 
 async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
     while let Some(command) = commands.recv().await {
-        let Command::Connect(credentials) = command else {
-            continue;
+        let (credentials, expected_account) = match command {
+            Command::Connect(credentials) => (credentials, None),
+            Command::Resume(credentials, peer) => (credentials, Some(peer)),
+            _ => continue,
         };
-        let event = match account(credentials, &mut commands, events).await {
+        let event = match account(credentials, expected_account, &mut commands, events).await {
             Ok(AccountEnd::SignedOut) => Event::LoggedOut,
             Ok(AccountEnd::Cancelled) => Event::LoginCancelled,
+            Ok(AccountEnd::Expired) => Event::SessionExpired,
             Ok(AccountEnd::Reconnect) => Event::Reconnect,
             Ok(AccountEnd::Closed) => break,
             Err(error) => {
@@ -182,12 +185,14 @@ async fn run(mut commands: mpsc::Receiver<Command>, events: &Emitter) {
 enum AccountEnd {
     SignedOut,
     Cancelled,
+    Expired,
     Reconnect,
     Closed,
 }
 
 async fn account(
     credentials: Credentials,
+    expected_account: Option<PeerId>,
     commands: &mut mpsc::Receiver<Command>,
     events: &Emitter,
 ) -> Result<AccountEnd> {
@@ -220,6 +225,9 @@ async fn account(
             elapsed_ms: started.elapsed().as_millis(),
         }).await?;
         let mut buffered = VecDeque::new();
+        if !authorized && expected_account.is_some() {
+            return Ok(AccountEnd::Expired);
+        }
         if !authorized {
         match auth::authenticate(&client, &credentials, &session, &mut updates, &mut buffered, commands, events).await? {
             auth::Outcome::Authorized => {},
@@ -229,6 +237,11 @@ async fn account(
         }
         }
         drop(credentials);
+        let identity = request(client.get_me()).await?.id();
+        if expected_account.is_some_and(|expected| identity != expected) {
+            return Ok(AccountEnd::Expired);
+        }
+        events.emit(Event::AccountIdentity(identity)).await?;
         events.emit(Event::Stage(Stage::Ready)).await?;
         let mut peers = HashMap::new();
         let mut dialog_limit = PAGE_SIZE;
@@ -251,8 +264,16 @@ async fn account(
         let mut newest: Option<Message> = None;
         let mut signed_out = false;
         let mut reconnect = false;
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(60));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        heartbeat.tick().await;
         loop {
             tokio::select! {
+                _ = heartbeat.tick() => {
+                    if !request(client.is_authorized()).await? {
+                        return Ok(AccountEnd::Expired);
+                    }
+                }
                 command = commands.recv() => {
                     let Some(command) = command else { break; };
                     if matches!(command, Command::Reconnect) {

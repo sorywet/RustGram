@@ -43,6 +43,9 @@ struct EditDraft {
 pub struct RustGram {
     backend: Backend,
     stage: Stage,
+    account_identity: Option<PeerId>,
+    reconnect_attempt: usize,
+    reconnect_at: Option<Instant>,
     pending: usize,
     error: Option<String>,
     focus_login: bool,
@@ -134,6 +137,9 @@ impl RustGram {
         Self {
             backend: Backend::spawn(context.clone()),
             stage: Stage::Setup,
+            account_identity: None,
+            reconnect_attempt: 0,
+            reconnect_at: None,
             pending: 0,
             error: None,
             focus_login: false,
@@ -192,10 +198,31 @@ impl RustGram {
         }
     }
 
+    fn schedule_reconnect(&mut self) {
+        const DELAYS: [u64; 5] = [5, 10, 20, 40, 60];
+        self.reconnect_at = if self.account_identity.is_some() {
+            DELAYS.get(self.reconnect_attempt)
+                .map(|seconds| Instant::now() + Duration::from_secs(*seconds))
+        } else {
+            None
+        };
+    }
+
+    fn resume_session(&mut self) -> bool {
+        let Some(identity) = self.account_identity else {
+            return false;
+        };
+        let Ok(credentials) = Credentials::parse(&self.api_id, &self.api_hash) else {
+            return false;
+        };
+        self.submit(Command::Resume(credentials, identity))
+    }
+
     fn submit(&mut self, command: Command) -> bool {
         let background = matches!(command, Command::Typing(_) | Command::Read { .. });
-        if matches!(command, Command::Connect(_) | Command::Reconnect) {
+        if matches!(command, Command::Connect(_) | Command::Resume(..) | Command::Reconnect) {
             self.connection_check = None;
+            self.reconnect_at = None;
         }
         match self.backend.commands.try_send(command) {
             Ok(()) => {
@@ -216,6 +243,17 @@ impl RustGram {
             Event::ConnectionChecked { mode, elapsed_ms } => {
                 self.connection_check = Some((mode, elapsed_ms));
             }
+            Event::AccountIdentity(identity) => {
+                if self.account_identity.is_some_and(|old| old != identity) {
+                    self.apply_event(Event::LoggedOut);
+                }
+                self.account_identity = Some(identity);
+            }
+            Event::SessionExpired => {
+                self.apply_event(Event::LoggedOut);
+                self.intro = false;
+                self.error = Some("Сессия недействительна или аккаунт изменился. Войдите заново.".into());
+            }
             Event::Stage(stage) => {
                 self.stage = stage;
                 self.focus_login = true;
@@ -225,6 +263,8 @@ impl RustGram {
                 }
                 self.error = None;
                 if stage == Stage::Ready {
+                    self.reconnect_attempt = 0;
+                    self.reconnect_at = None;
                     self.read = None;
                     self.read_in_flight = None;
                     self.read_retry_after = None;
@@ -525,6 +565,9 @@ impl RustGram {
                 self.search_results = None;
             }
             Event::LoggedOut => {
+                self.account_identity = None;
+                self.reconnect_attempt = 0;
+                self.reconnect_at = None;
                 self.forward_draft = None;
                 self.read = None;
                 self.read_in_flight = None;
@@ -577,7 +620,14 @@ impl RustGram {
                 self.code.zeroize();
                 self.password.zeroize();
                 self.delete_confirmation = None;
-                self.connect_after_proxy_change();
+                if self.account_identity.is_some() {
+                    self.reconnect_attempt = 0;
+                    if !self.resume_session() {
+                        self.schedule_reconnect();
+                    }
+                } else {
+                    self.connect_after_proxy_change();
+                }
             }
             Event::Disconnected => {
                 self.read_in_flight = None;
@@ -592,6 +642,7 @@ impl RustGram {
                 self.stage = Stage::Setup;
                 self.pending = 0;
                 self.qr = None;
+                self.schedule_reconnect();
             }
             _ => {}
         }
@@ -611,6 +662,20 @@ impl RustGram {
             self.error
                 .get_or_insert_with(|| "Сетевой поток остановлен. Повторите подключение.".into());
             self.backend = Backend::spawn(context.clone());
+            self.schedule_reconnect();
+        }
+        if self.pending == 0 && self.stage == Stage::Setup
+            && let Some(at) = self.reconnect_at
+        {
+            if Instant::now() >= at {
+                self.reconnect_at = None;
+                self.reconnect_attempt += 1;
+                if !self.resume_session() {
+                    self.schedule_reconnect();
+                }
+            } else {
+                context.request_repaint_after(at.saturating_duration_since(Instant::now()));
+            }
         }
         if self.pending == 0 && self.stage == Stage::Ready {
             if self.reload_history {
@@ -689,7 +754,39 @@ impl eframe::App for RustGram {
             egui::CentralPanel::default().show(ui, |ui| self.conversation(ui));
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
-                self.login(ui);
+                if self.account_identity.is_some() && self.stage == Stage::Setup {
+                    ui.vertical_centered(|ui| {
+                        ui.heading("Восстановление соединения");
+                        if let Some(error) = &self.error {
+                            ui.label(error);
+                        }
+                        if self.pending > 0 {
+                            ui.spinner();
+                        } else {
+                            if let Some(at) = self.reconnect_at {
+                                ui.label(format!(
+                                    "Повтор через {} сек.",
+                                    at.saturating_duration_since(Instant::now()).as_secs() + 1
+                                ));
+                                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                            }
+                            if ui.button("Подключиться сейчас").clicked() {
+                                self.reconnect_attempt = 0;
+                                if !self.resume_session() {
+                                    self.schedule_reconnect();
+                                }
+                            }
+                            if ui.button("Прокси").clicked() {
+                                self.open_proxy_settings();
+                            }
+                            if self.reconnect_at.is_some() && ui.button("Остановить повторы").clicked() {
+                                self.reconnect_at = None;
+                            }
+                        }
+                    });
+                } else {
+                    self.login(ui);
+                }
             });
         }
         if self.proxy_dialog.is_some() {
@@ -782,6 +879,34 @@ mod tests {
         assert_eq!(app.pending, 1);
         assert!(app.submit(Command::Typing(peer)));
         assert_eq!(app.pending, 1);
+    }
+
+    #[test]
+    fn reconnect_is_bounded_and_never_resends_drafts() {
+        let context = egui::Context::default();
+        let mut app = RustGram::empty(&context);
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (_event_sender, events) = tokio::sync::mpsc::channel(32);
+        app.backend = Backend { commands, events };
+        app.api_id = "123".into();
+        app.api_hash = Zeroizing::new("a".repeat(32));
+        let peer = test_peer(1);
+        app.account_identity = Some(peer.id);
+        app.stage = Stage::Ready;
+        app.drafts.insert(peer.id, "Черновик".into());
+        app.apply_event(Event::Disconnected);
+        assert!(app.reconnect_at.is_some());
+        app.reconnect_at = Some(Instant::now());
+        app.receive(&context);
+        assert!(matches!(receiver.try_recv().unwrap(), Command::Resume(_, id) if id == peer.id));
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(app.drafts[&peer.id], "Черновик");
+        app.reconnect_attempt = 5;
+        app.apply_event(Event::Disconnected);
+        assert!(app.reconnect_at.is_none());
+        app.apply_event(Event::SessionExpired);
+        assert!(app.account_identity.is_none());
+        assert!(app.drafts.is_empty());
     }
 
     #[test]

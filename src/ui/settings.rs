@@ -286,7 +286,14 @@ impl RustGram {
             });
         if saved {
             if self.stage == Stage::Setup {
-                self.connect_after_proxy_change();
+                if self.account_identity.is_some() {
+                    self.reconnect_attempt = 0;
+                    if !self.resume_session() {
+                        self.schedule_reconnect();
+                    }
+                } else {
+                    self.connect_after_proxy_change();
+                }
             } else {
                 self.error = None;
                 self.submit(Command::Reconnect);

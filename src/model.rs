@@ -363,6 +363,7 @@ impl From<&Message> for ChatMessage {
 
 pub enum Command {
     Connect(Credentials),
+    Resume(Credentials, PeerId),
     Phone(Zeroizing<String>),
     Code(Zeroizing<String>),
     Password(Zeroizing<String>),
@@ -448,6 +449,8 @@ pub enum Command {
 
 pub enum Event {
     Stage(Stage),
+    AccountIdentity(PeerId),
+    SessionExpired,
     ConnectionChecked {
         mode: &'static str,
         elapsed_ms: u128,
